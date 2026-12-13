@@ -213,6 +213,30 @@ python train_unet.py \
     --amp
 ```
 
+`--extra-data-dir` est répétable. Pour ajouter 1 000 cas de 0 à 50 porteuses
+avec des rythmes symboles jusqu'à 60 Mbaud :
+
+```bash
+python simulate_transponder.py \
+    --n-samples 1000 \
+    --output-dir data/simulated_wide_1000 \
+    --seed 999 \
+    --n-carriers-min 0 \
+    --n-carriers-max 50 \
+    --symbol-rate-min-kbaud 100 \
+    --symbol-rate-max-mbaud 60
+
+python train_unet.py \
+    --data-dir data/simulated_2000 \
+    --extra-data-dir data/simulated_low_500 \
+    --extra-data-dir data/simulated_wide_1000 \
+    --output-dir runs/unet_3500 \
+    --epochs 100 \
+    --batch-size 16 \
+    --gap-weight 10 \
+    --amp
+```
+
 Le script :
 
 1. charge les `.npz` du dataset ;
@@ -233,7 +257,7 @@ Options utiles :
 | Option | Défaut | Rôle |
 |---|---|---|
 | `--data-dir` | `simulated_spectra` | Dataset principal |
-| `--extra-data-dir` | aucun | Dataset supplémentaire concaténé (identifiants réindexés) |
+| `--extra-data-dir` | aucun | Dataset supplémentaire concaténé, répétable (identifiants réindexés) |
 | `--epochs` | `100` | Nombre maximal d'époques |
 | `--batch-size` | `8` | Taille de batch |
 | `--lr` | `1e-3` | Pas d'apprentissage initial |
@@ -280,6 +304,15 @@ Run sur 2 500 vues, dont 500 cas supplémentaires de 0 à 10 porteuses
 Validation : succès strict 235/250 (94,0 %)
 Test       : loss 0.0235  dice 0.9963  iou 0.9926
              precision 0.9988  recall 0.9938
+```
+
+Run sur 3 500 vues, avec 1 000 cas supplémentaires de 0 à 50 porteuses et
+100 kbaud à 60 Mbaud (seuil réglé à 0,65) :
+
+```text
+Validation : succès strict 336/350 (96,0 %)
+Test       : loss 0.0338  dice 0.9967  iou 0.9935
+             precision 0.9984  recall 0.9951
 ```
 
 ![Courbes d'entraînement](docs/unet_training_curves.png)
@@ -425,6 +458,21 @@ checkpoint, où ils ont été réglés sur le jeu de validation.
 | **2 500 vues, dont 500 à 0–10** | 10–50 porteuses | **99 / 100 (99,0 %)** | **100,00 %** |
 | **2 500 vues, dont 500 à 0–10** | 0–10 porteuses | **81 / 100 (81,0 %)** | **99,79 %** |
 | **2 500 vues, dont 500 à 0–10** | 0–50 porteuses, ondulation ≤ 2 dB, ≤ 3 cycles | **98 / 100 (98,0 %)** | **99,92 %** |
+| **3 500 vues, dont 1 000 à 0–50 / 60 Mbaud** | 10–50 porteuses | **99 / 100 (99,0 %)** | **100,00 %** |
+| **3 500 vues, dont 1 000 à 0–50 / 60 Mbaud** | 0–10 porteuses | **85 / 100 (85,0 %)** | **100,00 %** |
+| **3 500 vues, dont 1 000 à 0–50 / 60 Mbaud** | 0–50 porteuses, 100 kbaud–60 Mbaud | **95 / 100 (95,0 %)** | **100,00 %** |
+
+Détail du modèle 3 500 vues (`runs/unet_3500/best.pt`, seuil 0,65) :
+
+- test interne : **336 / 350 (96,0 %)** ;
+- 100 spectres 0–50 porteuses / 100 kbaud–60 Mbaud : **95 / 100 (95,0 %)**,
+  2 425 / 2 425 porteuses détectées, 14 fausses alarmes ;
+- 100 spectres 10–50 porteuses : **99 / 100 (99,0 %)**, 3 063 / 3 063
+  porteuses, 2 fausses alarmes ;
+- 100 spectres 0–10 porteuses : **85 / 100 (85,0 %)**, 484 / 484 porteuses,
+  54 fausses alarmes ;
+- acquisition réelle `test5.json` : 57 / 60 porteuses du CFAR appariées,
+  3 manquées, 2 fausses alarmes.
 
 Détail du modèle 2 500 vues sur les 100 spectres à 10–50 porteuses
 (`runs/unet_2500/best.pt`, seuil 0,70, `min_interval_bins=6`,
@@ -801,13 +849,15 @@ Les tests vérifient notamment :
 
 ### Plage des rythmes symboles
 
-La plage demandée est de **100 kbaud à 40 Mbaud**. Une porteuse à 40 Mbaud
-occupe `Rs * (1 + rolloff)`, soit 42 à 56 MHz selon le rolloff. Elle ne peut
-donc coexister qu'avec des porteuses très étroites dans un transpondeur de
-72 MHz.
+La plage par défaut est de **100 kbaud à 40 Mbaud** ; le dataset étendu à
+3 500 vues inclut des cas jusqu'à **60 Mbaud**. Une porteuse à 40 Mbaud occupe
+`Rs * (1 + rolloff)`, soit 42 à 56 MHz selon le rolloff ; à 60 Mbaud, elle
+occupe 63 à 84 MHz. Elle ne peut donc coexister qu'avec des porteuses très
+étroites dans un transpondeur de 72 MHz, et les rolloffs élevés sont
+automatiquement ramenés au budget fréquentiel disponible.
 
-Le générateur respecte la borne de 40 Mbaud et ajuste les largeurs au budget
-fréquentiel. La majorité des vues ont des débits plus faibles, puisque 10 à
+Le générateur respecte la borne demandée et ajuste les largeurs au budget
+fréquentiel. La majorité des vues ont des débits plus faibles, puisque 0 à
 50 porteuses se partagent la bande ; les débits élevés apparaissent surtout
 lorsque le nombre de porteuses est faible.
 

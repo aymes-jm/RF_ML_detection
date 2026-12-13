@@ -731,8 +731,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--extra-data-dir",
         type=Path,
+        action="append",
         default=None,
-        help="Dataset supplémentaire concaténé à --data-dir.",
+        help=(
+            "Dataset supplémentaire concaténé à --data-dir ; option "
+            "répétable."
+        ),
     )
     parser.add_argument("--output-dir", type=Path, default=Path("runs/unet"))
     parser.add_argument("--epochs", type=int, default=100)
@@ -799,16 +803,17 @@ def main(argv: list[str] | None = None) -> int:
         torch.backends.cudnn.benchmark = True
 
     data = load_dataset(args.data_dir, max_samples=args.max_samples)
-    if args.extra_data_dir is not None:
-        extra_data = load_dataset(
-            args.extra_data_dir,
-            max_samples=args.max_samples,
-        )
-        data = concat_datasets(data, extra_data)
-        print(
-            f"Dataset       : {len(data.sample_ids)} vues "
-            f"({args.data_dir} + {args.extra_data_dir})"
-        )
+    if args.extra_data_dir:
+        for extra_path in args.extra_data_dir:
+            extra_data = load_dataset(
+                extra_path,
+                max_samples=args.max_samples,
+            )
+            data = concat_datasets(data, extra_data)
+            print(
+                f"Dataset       : {len(data.sample_ids)} vues "
+                f"(+ {extra_path})"
+            )
 
     n_fft = int(data.x.shape[-1])
     downsampling = 2**args.depth
