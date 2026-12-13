@@ -74,6 +74,12 @@ def carriers_payload(
     max_hole_bins: int,
     sample_id: int | None = None,
     spectrum_file: str | None = None,
+    params_file: str | None = None,
+    signal_format: str | None = None,
+    scale: float = 1.0,
+    full_scale: float = 1.0,
+    n_samples: int | None = None,
+    duration_s: float | None = None,
     n_avg: int | None = None,
     sample_rate_hz: float | None = None,
     checkpoint: str | None = None,
@@ -179,19 +185,21 @@ def carriers_payload(
         "version": DETECTOR_VERSION,
         "source": {
             "signal_file": spectrum_file,
-            "params_file": None,
-            "format": "psd_db_npz",
+            "params_file": params_file,
+            "format": signal_format or "psd_db_npz",
             "f0_hz": float(f0_hz),
             "sample_rate_hz": float(sample_rate_hz),
             "transponder_bandwidth_hz": float(
                 transponder_end_hz - transponder_start_hz
             ),
-            "duration_s": None,
-            "n_samples": None,
-            "n_samples_analyzed": None,
+            "duration_s": None if duration_s is None else float(duration_s),
+            "n_samples": None if n_samples is None else int(n_samples),
+            "n_samples_analyzed": (
+                None if n_samples is None else int(n_samples)
+            ),
             "n_bins": int(freq_hz.size),
-            "scale": 1.0,
-            "full_scale": 1.0,
+            "scale": float(scale),
+            "full_scale": float(full_scale),
         },
         "spectrum": {
             "method": "périodogrammes moyennés (spectre simulé)",

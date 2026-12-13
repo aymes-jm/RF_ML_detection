@@ -25,8 +25,12 @@ correspondent aux supports de porteuses de vérité terrain.*
 - `train_unet.py` : entraînement, validation, test et sauvegarde des prédictions.
 - `evaluate_unet.py` : évaluation sur de nouveaux spectres et calcul du taux de
   succès.
-- `detect_carriers.py` : détection sur un spectre unique et écriture de
-  `carriers.json`.
+- `detect_carriers.py` : détection sur un spectre unique ou une acquisition IQ
+  et écriture de `carriers.json`.
+- `acquisition_io.py` : lecture des descripteurs `acquisition.json`, des
+  fichiers IQ et calcul de la PSD moyennée.
+- `gui_detect.py` : GUI tkinter de chargement d'une acquisition, affichage du
+  spectre et des porteuses détectées.
 - `carriers_io.py` : construction du `carriers.json` compatible avec le projet
   `RF_transpondeur_characterization_with_DVB_analysis`.
 - `tests/test_simulate_transponder.py` : tests de géométrie, labels, SRRC et
@@ -37,6 +41,8 @@ correspondent aux supports de porteuses de vérité terrain.*
 - `tests/test_evaluate_unet.py` : tests de l'appariement d'intervalles et de
   l'évaluation de bout en bout.
 - `tests/test_carriers_io.py` : tests du schéma `carriers.json`.
+- `tests/test_acquisition_io.py` : tests des descripteurs IQ, des formats
+  `int16_le`/`float32_le` et du calcul de PSD.
 - `requirements.txt` : dépendances de simulation et de tracé.
 - `requirements-train.txt` : dépendances supplémentaires pour l'entraînement.
 - `docs/spectrum_overview.png` : aperçu de 12 vues simulées.
@@ -45,6 +51,7 @@ correspondent aux supports de porteuses de vérité terrain.*
 - `docs/unet_prediction_example.png` : exemple de prédiction du U-Net.
 - `docs/unet_eval_failure_example.png` : exemple de vue en échec (intervalles
   fusionnés).
+- `docs/gui_detect.png` : capture de la GUI de détection sur une acquisition.
 - `README.md` : ce document.
 
 ## Installation
@@ -519,11 +526,81 @@ runs/unet/eval_100_new/
 `report.md` contient aussi les taux de détection par tranche de SNR et par
 tranche de débit symbole.
 
+## Acquisition IQ (`acquisition.json`) et GUI
+
+En plus des spectres `.npz`, le détecteur accepte un descripteur
+`acquisition.json` du projet
+`RF_transpondeur_characterization_with_DVB_analysis` :
+
+```json
+{
+  "descriptor": "acquisition",
+  "version": "1.0",
+  "f0_hz": 0.0,
+  "sample_rate_hz": 40000000.0,
+  "format": "int16_le",
+  "signal_file": "signal.bin",
+  "bandwidth_hz": 40000000.0,
+  "scale": 0.25893451129542194,
+  "full_scale": 32767.0,
+  "n_samples": 4000000
+}
+```
+
+Formats IQ pris en charge : `int16_le` et `float32_le`, entrelacés
+`I0, Q0, I1, Q1, …`. Le signal est divisé par `scale` et limité à
+`n_samples` s'il est déclaré. Le chemin de `signal_file` est résolu par
+rapport au dossier du descripteur.
+
+Le spectre est calculé par moyenne de périodogrammes : fenêtre de Hann,
+FFT de 8192 points, 50 % de recouvrement et jusqu'à 256 segments. Le plancher
+de bruit est ramené à 0 dB, comme dans les spectres d'entraînement, ce qui rend
+la détection indépendante du facteur d'échelle du fichier IQ.
+
+### Ligne de commande
+
+```bash
+python detect_carriers.py \
+    --checkpoint runs/unet_2500/best.pt \
+    --acquisition /chemin/vers/acquisition.json \
+    --output carriers.json
+```
+
+### GUI tkinter
+
+```bash
+python gui_detect.py --checkpoint runs/unet_2500/best.pt
+```
+
+ou, pour ouvrir directement un descripteur :
+
+```bash
+python gui_detect.py \
+    --checkpoint runs/unet_2500/best.pt \
+    --acquisition /chemin/vers/acquisition.json
+```
+
+La fenêtre permet de :
+
+- choisir un `acquisition.json` ; le signal IQ est lu et le spectre s'affiche
+  automatiquement ;
+- lancer la détection et régler le seuil, la largeur minimale et les trous
+  rebouchés ;
+- visualiser les intervalles détectés sur le spectre et le tableau des
+  porteuses (fréquence centrale RF, bande, SNR, bins, confiance) ;
+- exporter le résultat en `carriers.json`.
+
+![GUI de détection](docs/gui_detect.png)
+
+Sur l'exemple ci-dessus, le détecteur retrouve les 30 porteuses du signal de
+test du projet voisin, avec 3 fausses alarmes supplémentaires. Le seuil et la
+largeur minimale restent ajustables dans la GUI pour affiner ce compromis.
+
 ## Détection d'un spectre unique et `carriers.json`
 
-`detect_carriers.py` exécute le U-Net sur un seul fichier `.npz` et écrit un
-`carriers.json` au format du détecteur CFAR du projet
-`RF_transpondeur_characterization_with_DVB_analysis` :
+`detect_carriers.py` exécute le U-Net sur un fichier `.npz` ou une acquisition
+IQ (`--acquisition`) et écrit un `carriers.json` au format du détecteur CFAR
+du projet `RF_transpondeur_characterization_with_DVB_analysis` :
 
 ```bash
 python detect_carriers.py \
@@ -694,6 +771,8 @@ Les tests vérifient notamment :
 - la reproductibilité à graine fixée ;
 - les vues sans porteuse et les masques vides ;
 - la concaténation de datasets supplémentaires ;
+- la lecture des descripteurs `acquisition.json` et des fichiers IQ
+  `int16_le`/`float32_le` ;
 - l'écriture des fichiers de dataset ;
 - la génération des vues PNG d'ensemble et individuelles ;
 - la forme de sortie du U-Net, la loss et le découpage train/val/test ;

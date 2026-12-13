@@ -182,6 +182,60 @@ def test_evaluation_end_to_end(tmp_path: Path) -> None:
     assert single["n_carriers"] == len(single["carriers"])
     assert single["carriers"] == [] or single["carriers"][0]["id"] == 0
 
+    # Entrée acquisition.json (IQ int16 entrelacé).
+    acquisition_dir = tmp_path / "acquisition"
+    acquisition_dir.mkdir()
+    fs = 1.0e6
+    n_samples = 8192
+    rng = np.random.default_rng(5)
+    iq = 0.01 * (
+        rng.standard_normal(n_samples) + 1j * rng.standard_normal(n_samples)
+    )
+    scale = 1000.0
+    raw = np.empty(2 * n_samples, dtype="<i2")
+    raw[0::2] = np.rint(iq.real * scale).astype("<i2")
+    raw[1::2] = np.rint(iq.imag * scale).astype("<i2")
+    raw.tofile(acquisition_dir / "signal.bin")
+    descriptor = {
+        "descriptor": "acquisition",
+        "version": "1.0",
+        "f0_hz": 0.0,
+        "sample_rate_hz": fs,
+        "format": "int16_le",
+        "signal_file": "signal.bin",
+        "bandwidth_hz": fs,
+        "scale": scale,
+        "full_scale": 32767.0,
+        "n_samples": n_samples,
+    }
+    (acquisition_dir / "acquisition.json").write_text(
+        json.dumps(descriptor), encoding="utf-8"
+    )
+    acquisition_output = tmp_path / "carriers_acquisition.json"
+    assert (
+        detect_carriers_main(
+            [
+                "--checkpoint",
+                str(run_dir / "best.pt"),
+                "--acquisition",
+                str(acquisition_dir / "acquisition.json"),
+                "--output",
+                str(acquisition_output),
+                "--device",
+                "cpu",
+            ]
+        )
+        == 0
+    )
+    acquisition_payload = json.loads(
+        acquisition_output.read_text(encoding="utf-8")
+    )
+    assert acquisition_payload["source"]["format"] == "int16_le"
+    assert acquisition_payload["source"]["n_samples"] == n_samples
+    assert acquisition_payload["n_carriers"] == len(
+        acquisition_payload["carriers"]
+    )
+
 
 def test_missing_checkpoint_fails(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
