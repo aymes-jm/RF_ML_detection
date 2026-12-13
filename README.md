@@ -52,6 +52,8 @@ correspondent aux supports de porteuses de vérité terrain.*
 - `docs/unet_eval_failure_example.png` : exemple de vue en échec (intervalles
   fusionnés).
 - `docs/gui_detect.png` : capture de la GUI de détection sur une acquisition.
+- `docs/gui_detect_test5.png` : capture sur l'acquisition réelle `test5.json`,
+  après suppression des flancs de filtre.
 - `README.md` : ce document.
 
 ## Installation
@@ -557,6 +559,14 @@ FFT de 8192 points, 50 % de recouvrement et jusqu'à 256 segments. Le plancher
 de bruit est ramené à 0 dB, comme dans les spectres d'entraînement, ce qui rend
 la détection indépendante du facteur d'échelle du fichier IQ.
 
+Après calcul, la PSD est **recadrée sur la bande déclarée** (`bandwidth_hz`)
+puis rééchantillonnée à la résolution d'entraînement (9,765625 kHz par bin,
+longueur multiple de 32). Cela supprime les flancs raides du filtre
+passe-bande situés hors bande, qui étaient sinon vus comme des porteuses
+géantes aux deux bords du spectre. Sur l'acquisition réelle `test5.json`
+(Fs = 93,33 MHz, bande = 80 MHz), ce recadrage fait passer la détection de
+30 à 60 porteuses, sans aucun intervalle artificiel à ±40 MHz.
+
 ### Ligne de commande
 
 ```bash
@@ -592,8 +602,13 @@ La fenêtre permet de :
 
 ![GUI de détection](docs/gui_detect.png)
 
-Sur l'exemple ci-dessus, le détecteur retrouve les 30 porteuses du signal de
-test du projet voisin, avec 3 fausses alarmes supplémentaires. Le seuil et la
+Sur l'acquisition réelle `test5.json`, la GUI détecte 60 porteuses et élimine
+les deux artefacts de bord du filtre passe-bande :
+
+![GUI de détection sur test5](docs/gui_detect_test5.png)
+
+Comparaison avec la détection CFAR du projet voisin (60 porteuses) :
+**58 porteuses appariées, 2 manquées, 2 fausses alarmes**. Le seuil et la
 largeur minimale restent ajustables dans la GUI pour affiner ce compromis.
 
 ## Détection d'un spectre unique et `carriers.json`
@@ -773,6 +788,8 @@ Les tests vérifient notamment :
 - la concaténation de datasets supplémentaires ;
 - la lecture des descripteurs `acquisition.json` et des fichiers IQ
   `int16_le`/`float32_le` ;
+- le recadrage de la PSD sur la bande déclarée et l'élimination des flancs de
+  filtre passe-bande ;
 - l'écriture des fichiers de dataset ;
 - la génération des vues PNG d'ensemble et individuelles ;
 - la forme de sortie du U-Net, la loss et le découpage train/val/test ;

@@ -35,6 +35,7 @@ from acquisition_io import (
     compute_averaged_psd,
     load_acquisition,
     read_iq_file,
+    resample_psd_to_band,
 )
 from carriers_io import carriers_payload, write_carriers_json
 from evaluate_unet import load_model
@@ -250,6 +251,13 @@ def detect_acquisition(
         bandwidth_hz=acquisition.bandwidth_hz,
         nperseg=nperseg,
         max_segments=max_segments,
+    )
+    # Recadre sur la bande déclarée : élimine les flancs raides du filtre
+    # passe-bande et retrouve la résolution fréquentielle d'entraînement.
+    freq_hz, psd_db = resample_psd_to_band(
+        freq_hz,
+        psd_db,
+        bandwidth_hz=acquisition.bandwidth_hz,
     )
     duration_s = iq.size / acquisition.sample_rate_hz
     return detect_psd(

@@ -247,6 +247,73 @@ def read_iq_file(acquisition: Acquisition) -> np.ndarray:
     return x.astype(np.complex128, copy=False)
 
 
+TRAINING_BIN_HZ = 80.0e6 / 8192.0
+TRAINING_LENGTH_MULTIPLE = 32
+
+
+def target_psd_length(
+    bandwidth_hz: float,
+    *,
+    bin_hz: float = TRAINING_BIN_HZ,
+    multiple: int = TRAINING_LENGTH_MULTIPLE,
+    min_bins: int = 256,
+) -> int:
+    """Retourne une longueur de PSD proche de la résolution d'entraînement."""
+
+    if bandwidth_hz <= 0 or bin_hz <= 0:
+        raise ValueError("Bande passante et résolution doivent être > 0.")
+    n_bins = int(round(bandwidth_hz / bin_hz))
+    n_bins = max(min_bins, (n_bins // multiple) * multiple)
+    if n_bins < multiple:
+        n_bins = multiple
+    return n_bins
+
+
+def resample_psd_to_band(
+    freq_hz: np.ndarray,
+    psd_db: np.ndarray,
+    *,
+    bandwidth_hz: float,
+    n_bins: int | None = None,
+    normalize_noise: bool = True,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Recadre une PSD sur la bande utile et la remet à la résolution modèle.
+
+    Les flancs raides d'un filtre passe-bande, situés hors de la bande
+    déclarée, sont ainsi exclus de l'entrée du U-Net. La PSD est interpolée
+    en puissance linéaire, puis le plancher de bruit est ramené à 0 dB.
+    """
+
+    freq_hz = np.asarray(freq_hz, dtype=np.float64)
+    psd_db = np.asarray(psd_db, dtype=np.float64)
+    if freq_hz.shape != psd_db.shape or freq_hz.size < 2:
+        raise ValueError("freq_hz et psd_db doivent être alignés.")
+    if bandwidth_hz <= 0:
+        raise ValueError("bandwidth_hz doit être > 0.")
+    if n_bins is None:
+        n_bins = target_psd_length(bandwidth_hz)
+    target_freq = np.linspace(
+        -0.5 * bandwidth_hz,
+        0.5 * bandwidth_hz,
+        int(n_bins),
+        endpoint=False,
+        dtype=np.float64,
+    )
+    linear = np.power(10.0, psd_db / 10.0)
+    in_band = np.abs(freq_hz) <= 0.5 * bandwidth_hz
+    if int(in_band.sum()) < 2:
+        raise ValueError("Pas assez de bins dans la bande déclarée.")
+    target_linear = np.interp(
+        target_freq,
+        freq_hz[in_band],
+        linear[in_band],
+    )
+    target_db = 10.0 * np.log10(np.maximum(target_linear, 1e-30))
+    if normalize_noise:
+        target_db = target_db - estimate_noise_floor_db(target_db)
+    return target_freq, target_db
+
+
 def estimate_noise_floor_db(psd_db: np.ndarray) -> float:
     """Estime le mode du plancher de bruit par histogramme.
 

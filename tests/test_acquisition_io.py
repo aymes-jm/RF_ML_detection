@@ -12,6 +12,8 @@ from acquisition_io import (
     compute_averaged_psd,
     load_acquisition,
     read_iq_file,
+    resample_psd_to_band,
+    target_psd_length,
 )
 
 
@@ -137,6 +139,36 @@ def test_compute_averaged_psd_normalizes_noise() -> None:
     assert 16 <= n_avg <= 128
     floor = np.median(psd_db[(freq_hz > -1e6) & (freq_hz < 1e6)])
     assert abs(floor) < 1.0
+
+
+def test_target_psd_length_matches_training_resolution() -> None:
+    assert target_psd_length(80e6) == 8192
+    assert target_psd_length(40e6) == 4096
+    length = target_psd_length(72e6)
+    assert length % 32 == 0
+    assert abs(length - 72e6 / (80e6 / 8192)) < 64
+
+
+def test_resample_psd_excludes_filter_flanks() -> None:
+    freq_hz = np.linspace(-46.7e6, 46.7e6, 8192, endpoint=False)
+    psd_db = np.zeros_like(freq_hz)
+    # Flancs de filtre hors bande : +25 dB au-delà de ±40 MHz.
+    psd_db[np.abs(freq_hz) > 40e6] = 25.0
+    # Une porteuse dans la bande utile.
+    carrier = (freq_hz > 2e6) & (freq_hz < 4e6)
+    psd_db[carrier] = 12.0
+
+    out_freq, out_psd = resample_psd_to_band(
+        freq_hz, psd_db, bandwidth_hz=80e6
+    )
+
+    assert out_freq.size == 8192
+    assert out_freq[0] == pytest.approx(-40e6)
+    assert out_freq[-1] < 40e6
+    assert np.max(out_psd[out_freq < -38e6]) < 3.0
+    assert np.max(out_psd[out_freq > 38e6]) < 3.0
+    inside = (out_freq > 2e6) & (out_freq < 4e6)
+    assert np.median(out_psd[inside]) > 10.0
 
 
 def test_missing_sample_rate_is_rejected(tmp_path: Path) -> None:

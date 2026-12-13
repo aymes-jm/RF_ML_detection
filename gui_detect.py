@@ -41,6 +41,7 @@ from acquisition_io import (  # noqa: E402
     compute_averaged_psd,
     load_acquisition,
     read_iq_file,
+    resample_psd_to_band,
 )
 from carriers_io import carriers_payload, write_carriers_json  # noqa: E402
 from detect_carriers import (  # noqa: E402
@@ -268,6 +269,11 @@ class DetectorApp:
         freq_hz, psd_db, n_avg = compute_averaged_psd(
             iq,
             acquisition.sample_rate_hz,
+            bandwidth_hz=acquisition.bandwidth_hz,
+        )
+        freq_hz, psd_db = resample_psd_to_band(
+            freq_hz,
+            psd_db,
             bandwidth_hz=acquisition.bandwidth_hz,
         )
         return acquisition, freq_hz, psd_db, n_avg
