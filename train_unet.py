@@ -33,6 +33,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, Dataset
 
+from carriers_io import write_carriers_for_view
 from unet1d import (
     BCEDiceLoss,
     UNet1D,
@@ -624,8 +625,10 @@ def save_predictions(
     """Écrit les masques et intervalles prédits pour chaque vue du loader."""
 
     predictions_dir = output_dir / "predictions"
+    carriers_dir = output_dir / "carriers"
     plots_dir = output_dir / "prediction_plots"
     predictions_dir.mkdir(parents=True, exist_ok=True)
+    carriers_dir.mkdir(parents=True, exist_ok=True)
     if args.prediction_plots > 0:
         plots_dir.mkdir(parents=True, exist_ok=True)
 
@@ -667,6 +670,22 @@ def save_predictions(
                     true_mask=true_mask.astype(np.uint8),
                     pred_intervals_hz=predicted_intervals,
                     true_intervals_hz=true_intervals,
+                )
+                write_carriers_for_view(
+                    output_dir=carriers_dir,
+                    sample_id=int(sample_id),
+                    intervals_hz=predicted_intervals,
+                    freq_hz=data.freq_hz,
+                    psd_db=data.x[sample_index],
+                    probability=probability,
+                    transponder_start_hz=data.transponder_start_hz,
+                    transponder_end_hz=data.transponder_end_hz,
+                    threshold=args.threshold,
+                    min_interval_bins=args.min_interval_bins,
+                    max_hole_bins=args.max_hole_bins,
+                    spectrum_file=(
+                        f"spectra/sample_{int(sample_id):06d}.npz"
+                    ),
                 )
 
                 record = {

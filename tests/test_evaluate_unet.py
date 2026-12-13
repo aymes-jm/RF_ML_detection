@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from detect_carriers import main as detect_carriers_main
 from evaluate_unet import interval_iou, load_sim_config, main, match_intervals
 from simulate_transponder import SimConfig, generate_dataset
 from train_unet import main as train_main
@@ -148,6 +149,38 @@ def test_evaluation_end_to_end(tmp_path: Path) -> None:
     assert (eval_dir / "report.md").exists()
     assert len(list((eval_dir / "generated_spectra" / "spectra").glob("*.npz"))) == 4
     assert len(list((eval_dir / "predictions").glob("*.npz"))) == 4
+    carriers_files = sorted(
+        (eval_dir / "carriers").glob("sample_*/carriers.json")
+    )
+    assert len(carriers_files) == 4
+    carriers = json.loads(carriers_files[0].read_text(encoding="utf-8"))
+    assert carriers["n_carriers"] == len(carriers["carriers"])
+    assert "carriers" in carriers and isinstance(carriers["carriers"], list)
+
+    single_output = tmp_path / "carriers.json"
+    assert (
+        detect_carriers_main(
+            [
+                "--checkpoint",
+                str(run_dir / "best.pt"),
+                "--spectrum",
+                str(
+                    eval_dir
+                    / "generated_spectra"
+                    / "spectra"
+                    / "sample_000000.npz"
+                ),
+                "--output",
+                str(single_output),
+                "--device",
+                "cpu",
+            ]
+        )
+        == 0
+    )
+    single = json.loads(single_output.read_text(encoding="utf-8"))
+    assert single["n_carriers"] == len(single["carriers"])
+    assert single["carriers"] == [] or single["carriers"][0]["id"] == 0
 
 
 def test_missing_checkpoint_fails(tmp_path: Path) -> None:

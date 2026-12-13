@@ -194,6 +194,13 @@ def test_training_end_to_end_cpu(tiny_dataset: Path, tmp_path: Path) -> None:
         assert "probability" in prediction
         assert "pred_intervals_hz" in prediction
         assert "true_intervals_hz" in prediction
+    carriers_files = sorted(
+        (output_dir / "carriers").glob("sample_*/carriers.json")
+    )
+    assert len(carriers_files) == 2
+    carriers = json.loads(carriers_files[0].read_text(encoding="utf-8"))
+    assert carriers["detector"] == "unet1d"
+    assert carriers["n_carriers"] == len(carriers["carriers"])
     assert len(list((output_dir / "prediction_plots").glob("*.png"))) == 1
 
 

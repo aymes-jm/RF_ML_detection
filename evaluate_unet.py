@@ -39,6 +39,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
+from carriers_io import write_carriers_for_view
 from simulate_transponder import SimConfig, generate_dataset
 from train_unet import (
     LoadedDataset,
@@ -146,17 +147,24 @@ def load_model(
 def _load_carrier_metadata(
     data_dir: Path,
     sample_ids: np.ndarray,
-) -> dict[int, tuple[np.ndarray, np.ndarray]]:
-    """Charge SNR et rythme symbole de chaque porteuse, par identifiant."""
+) -> dict[int, dict[str, Any]]:
+    """Charge SNR, rythme symbole et moyennage de chaque vue, par identifiant."""
 
-    metadata: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+    metadata: dict[int, dict[str, Any]] = {}
     for sample_id in sample_ids.tolist():
         path = data_dir / "spectra" / f"sample_{int(sample_id):06d}.npz"
         with np.load(path) as sample:
-            metadata[int(sample_id)] = (
-                np.asarray(sample["carrier_snr_db"], dtype=np.float64),
-                np.asarray(sample["carrier_symbol_rate_hz"], dtype=np.float64),
-            )
+            metadata[int(sample_id)] = {
+                "snr_db": np.asarray(
+                    sample["carrier_snr_db"], dtype=np.float64
+                ),
+                "symbol_rate_hz": np.asarray(
+                    sample["carrier_symbol_rate_hz"], dtype=np.float64
+                ),
+                "n_avg": (
+                    int(sample["n_avg"]) if "n_avg" in sample else None
+                ),
+            }
     return metadata
 
 
@@ -210,12 +218,15 @@ def run_inference(
     max_hole_bins: int,
     output_dir: Path,
     save_predictions: bool,
+    checkpoint_path: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Exécute l'inférence et retourne un enregistrement par vue."""
 
     predictions_dir = output_dir / "predictions"
+    carriers_dir = output_dir / "carriers"
     if save_predictions:
         predictions_dir.mkdir(parents=True, exist_ok=True)
+        carriers_dir.mkdir(parents=True, exist_ok=True)
 
     carrier_metadata = _load_carrier_metadata(data_dir, data.sample_ids)
 
@@ -247,7 +258,9 @@ def run_inference(
                 metrics = binary_metrics(predicted_mask, true_mask)
                 match = match_intervals(true_intervals, predicted_intervals)
 
-                snr_db, symbol_rate_hz = carrier_metadata[sample_id]
+                snr_db = carrier_metadata[sample_id]["snr_db"]
+                symbol_rate_hz = carrier_metadata[sample_id]["symbol_rate_hz"]
+                n_avg = carrier_metadata[sample_id]["n_avg"]
                 missed_fused = 0
                 if predicted_intervals.size > 0:
                     for true_index in match.missed:
@@ -309,6 +322,37 @@ def run_inference(
                         pred_intervals_hz=predicted_intervals,
                         true_intervals_hz=true_intervals,
                     )
+                    write_carriers_for_view(
+                        output_dir=carriers_dir,
+                        sample_id=sample_id,
+                        intervals_hz=predicted_intervals,
+                        freq_hz=data.freq_hz,
+                        psd_db=data.x[sample_index],
+                        probability=probability,
+                        transponder_start_hz=data.transponder_start_hz,
+                        transponder_end_hz=data.transponder_end_hz,
+                        threshold=threshold,
+                        min_interval_bins=min_interval_bins,
+                        max_hole_bins=max_hole_bins,
+                        spectrum_file=(
+                            f"spectra/sample_{sample_id:06d}.npz"
+                        ),
+                        n_avg=n_avg,
+                        checkpoint=(
+                            None
+                            if checkpoint_path is None
+                            else str(checkpoint_path)
+                        ),
+                    )
+
+    if save_predictions and len(records) == 1:
+        single_path = (
+            carriers_dir
+            / f"sample_{records[0]['sample_id']:06d}"
+            / "carriers.json"
+        )
+        if single_path.is_file():
+            shutil.copyfile(single_path, output_dir / "carriers.json")
 
     return records
 
@@ -892,6 +936,7 @@ def main(argv: list[str] | None = None) -> int:
         max_hole_bins=max_hole_bins,
         output_dir=output_dir,
         save_predictions=args.save_predictions,
+        checkpoint_path=args.checkpoint,
     )
 
     summary = summarize(records, args, checkpoint, new_data_dir)
@@ -997,6 +1042,11 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Résumé      : {summary_path}")
     print(f"Détail      : {output_dir / 'per_sample.csv'}")
     print(f"Rapport     : {output_dir / 'report.md'}")
+    if args.save_predictions:
+        print(
+            "Carriers    : "
+            f"{output_dir / 'carriers'}/sample_XXXXXX/carriers.json"
+        )
     return 0
 
 

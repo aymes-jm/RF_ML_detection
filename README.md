@@ -25,6 +25,10 @@ correspondent aux supports de porteuses de vérité terrain.*
 - `train_unet.py` : entraînement, validation, test et sauvegarde des prédictions.
 - `evaluate_unet.py` : évaluation sur de nouveaux spectres et calcul du taux de
   succès.
+- `detect_carriers.py` : détection sur un spectre unique et écriture de
+  `carriers.json`.
+- `carriers_io.py` : construction du `carriers.json` compatible avec le projet
+  `RF_transpondeur_characterization_with_DVB_analysis`.
 - `tests/test_simulate_transponder.py` : tests de géométrie, labels, SRRC et
   reproductibilité.
 - `tests/test_plot_spectra.py` : test du rendu PNG.
@@ -32,6 +36,7 @@ correspondent aux supports de porteuses de vérité terrain.*
   l'entraînement de bout en bout.
 - `tests/test_evaluate_unet.py` : tests de l'appariement d'intervalles et de
   l'évaluation de bout en bout.
+- `tests/test_carriers_io.py` : tests du schéma `carriers.json`.
 - `requirements.txt` : dépendances de simulation et de tracé.
 - `requirements-train.txt` : dépendances supplémentaires pour l'entraînement.
 - `docs/spectrum_overview.png` : aperçu de 12 vues simulées.
@@ -502,6 +507,9 @@ Exemple de vue en échec de l'ancien modèle :
 runs/unet/eval_100_new/
 ├── generated_spectra/        # 100 nouveaux spectres et leur vérité terrain
 ├── predictions/              # probabilité, masque et intervalles par vue
+├── carriers/                 # carriers.json par vue
+│   └── sample_XXXXXX/
+│       └── carriers.json
 ├── failures/                 # figures des vues en échec
 ├── summary.json              # taux de succès et métriques agrégées
 ├── per_sample.csv            # une ligne par vue
@@ -510,6 +518,45 @@ runs/unet/eval_100_new/
 
 `report.md` contient aussi les taux de détection par tranche de SNR et par
 tranche de débit symbole.
+
+## Détection d'un spectre unique et `carriers.json`
+
+`detect_carriers.py` exécute le U-Net sur un seul fichier `.npz` et écrit un
+`carriers.json` au format du détecteur CFAR du projet
+`RF_transpondeur_characterization_with_DVB_analysis` :
+
+```bash
+python detect_carriers.py \
+    --checkpoint runs/unet_2500/best.pt \
+    --spectrum runs/unet_2500/eval_100_low/generated_spectra/spectra/sample_000000.npz \
+    --output carriers.json
+```
+
+Le seuil et le post-traitement sont lus dans le checkpoint, puis peuvent être
+surchargés par `--threshold`, `--min-interval-bins` et `--max-hole-bins`. Le
+paramètre `--f0-hz` permet d'ajouter une fréquence RF absolue aux champs
+`*_rf_hz`.
+
+Le fichier produit reprend les clés du détecteur d'origine :
+
+| Niveau | Champs principaux |
+|---|---|
+| racine | `detector`, `version`, `source`, `spectrum`, `detection`, `noise_floor`, `n_carriers`, `carriers` |
+| `source` | `signal_file`, `format`, `f0_hz`, `sample_rate_hz`, `transponder_bandwidth_hz`, `n_bins`, `scale`, `full_scale` |
+| `spectrum` | `method`, `nperseg`, `n_segments`, `frequency_resolution_hz`, `n_bins_in_band` |
+| `detection` | `method`, `model`, `threshold`, `min_interval_bins`, `max_hole_bins`, `min_bandwidth_hz` |
+| porteuse | `id`, `center_freq_hz`, `bandwidth_hz`, `occupied_band_hz`, `snr_db`, `peak_psd_db`, `noise_psd_db`, `cfar_margin_db`, `support_bins`, `frequency_resolution_hz`, `bandwidth_resolution_limited`, `center_freq_rf_hz`, `occupied_band_rf_hz` |
+
+Les champs `detection_confidence` et `max_probability` sont ajoutés par le
+détecteur U-Net. Les champs d'analyse et de démodulation du projet voisin
+(`measured_symbol_rate_hz`, `measured_rolloff`, `measured_modulation`,
+`is_dvb`) sont présents mais valent `null`/`false` : ils nécessitent les IQ de
+chaque porteuse, que ce détecteur PSD ne produit pas.
+
+`evaluate_unet.py` et `train_unet.py` écrivent aussi un `carriers.json` par vue
+dans `carriers/sample_XXXXXX/carriers.json`. Lorsqu'une évaluation ne porte que
+sur une seule vue, une copie est également écrite à la racine du dossier de
+sortie sous le nom `carriers.json`.
 
 ## Modèle de simulation
 
