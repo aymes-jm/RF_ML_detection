@@ -410,6 +410,7 @@ checkpoint, où ils ont été réglés sur le jeu de validation.
 | 2 000 vues, `--gap-weight 10` | 10–50 porteuses | 94 / 100 (94,0 %) | 99,97 % |
 | **2 500 vues, dont 500 à 0–10** | 10–50 porteuses | **99 / 100 (99,0 %)** | **100,00 %** |
 | **2 500 vues, dont 500 à 0–10** | 0–10 porteuses | **81 / 100 (81,0 %)** | **99,79 %** |
+| **2 500 vues, dont 500 à 0–10** | 0–50 porteuses, ondulation ≤ 2 dB, ≤ 3 cycles | **98 / 100 (98,0 %)** | **99,92 %** |
 
 Détail du modèle 2 500 vues sur les 100 spectres à 10–50 porteuses
 (`runs/unet_2500/best.pt`, seuil 0,70, `min_interval_bins=6`,
@@ -441,6 +442,28 @@ les larges bandes vides : le modèle confond parfois un sommet d'ondulation de
 canal (jusqu'à 5 dB crête-à-crête) avec une porteuse de faible SNR. Ces
 échecs sont corrélés à une ondulation plus forte et à un moyennage plus
 faible, donc à un plancher de bruit plus fluctuant.
+
+Avec une ondulation réduite à 2 dB et au plus 3 cycles, sur 100 spectres de
+0 à 50 porteuses (graine 2028), le modèle atteint **98 / 100 (98,0 %)** :
+100 % de succès masque, 2 441 / 2 443 porteuses détectées (99,92 %), aucune
+fausse alarme. Les deux seules vues en échec sont des fusions de deux
+porteuses accolées ; les 4 vues à 0 porteuse sont correctement prédites vides.
+
+```bash
+python simulate_transponder.py \
+    --n-samples 100 \
+    --output-dir runs/unet_2500/eval_100_0_50_ripple2/generated_spectra \
+    --seed 2028 \
+    --n-carriers-min 0 \
+    --n-carriers-max 50 \
+    --ripple-max-db 2 \
+    --ripple-cycles-max 3
+
+python evaluate_unet.py \
+    --checkpoint runs/unet_2500/best.pt \
+    --new-data-dir runs/unet_2500/eval_100_0_50_ripple2/generated_spectra \
+    --output-dir runs/unet_2500/eval_100_0_50_ripple2
+```
 
 Détail du modèle 2 000 vues sur les 100 spectres à 10–50 porteuses
 (`runs/unet_2000/best.pt`, seuil 0,65) :
