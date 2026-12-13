@@ -239,6 +239,30 @@ python train_unet.py \
     --amp
 ```
 
+Pour ajouter 1 000 cas supplémentaires avec les bords de transpondeur lissés :
+
+```bash
+python simulate_transponder.py \
+    --n-samples 1000 \
+    --output-dir data/simulated_wide_smooth_1000 \
+    --seed 1001 \
+    --n-carriers-min 0 \
+    --n-carriers-max 50 \
+    --symbol-rate-min-kbaud 100 \
+    --symbol-rate-max-mbaud 60
+
+python train_unet.py \
+    --data-dir data/simulated_2000 \
+    --extra-data-dir data/simulated_low_500 \
+    --extra-data-dir data/simulated_wide_1000 \
+    --extra-data-dir data/simulated_wide_smooth_1000 \
+    --output-dir runs/unet_4500 \
+    --epochs 100 \
+    --batch-size 16 \
+    --gap-weight 10 \
+    --amp
+```
+
 Le script :
 
 1. charge les `.npz` du dataset ;
@@ -315,6 +339,15 @@ Run sur 3 500 vues, avec 1 000 cas supplémentaires de 0 à 50 porteuses et
 Validation : succès strict 336/350 (96,0 %)
 Test       : loss 0.0338  dice 0.9967  iou 0.9935
              precision 0.9984  recall 0.9951
+```
+
+Run sur 4 500 vues, avec 1 000 cas supplémentaires à bords lissés
+(seuil réglé à 0,40) :
+
+```text
+Validation : succès strict 417/450 (92,7 %)
+Test       : loss 0.0535  dice 0.9968  iou 0.9936
+             precision 0.9978  recall 0.9959
 ```
 
 ![Courbes d'entraînement](docs/unet_training_curves.png)
@@ -464,6 +497,7 @@ checkpoint, où ils ont été réglés sur le jeu de validation.
 | **3 500 vues, dont 1 000 à 0–50 / 60 Mbaud** | 0–10 porteuses | **85 / 100 (85,0 %)** | **100,00 %** |
 | **3 500 vues, dont 1 000 à 0–50 / 60 Mbaud** | 0–50 porteuses, 100 kbaud–60 Mbaud | **95 / 100 (95,0 %)** | **100,00 %** |
 | **3 500 vues, dont 1 000 à 0–50 / 60 Mbaud** | 0–50 porteuses, bords lissés 2 MHz | **95 / 100 (95,0 %)** | **99,96 %** |
+| **4 500 vues, + 1 000 à 0–50 / 60 Mbaud lissées** | 0–50 porteuses, bords lissés 2 MHz (graine 2032) | **92 / 100 (92,0 %)** | **100,00 %** |
 
 Détail du modèle 3 500 vues (`runs/unet_3500/best.pt`, seuil 0,65) :
 
@@ -481,6 +515,20 @@ Détail du modèle 3 500 vues (`runs/unet_3500/best.pt`, seuil 0,65) :
   54 fausses alarmes ;
 - acquisition réelle `test5.json` : 57 / 60 porteuses du CFAR appariées,
   3 manquées, 2 fausses alarmes.
+
+Le modèle 4 500 vues conserve les performances sur les spectres denses
+(99 / 100 en 10–50 porteuses, 57 / 60 sur `test5`) mais régresse légèrement
+sur les vues très peu chargées :
+
+- 100 spectres 0–50 à bords lissés, graine 2032 : **92 / 100**, 2 169 / 2 169
+  porteuses, 32 fausses alarmes ;
+- 100 spectres 0–10 : **80 / 100**, 483 / 484 porteuses, 67 fausses alarmes.
+
+Sur le même jeu graine 2032, le modèle 3 500 vues obtient 95 / 100 avec
+18 fausses alarmes. L’ajout de 1 000 vues denses (moyenne ≈ 25 porteuses)
+pousse donc le modèle à prédire davantage de porteuses dans les bandes vides.
+Pour les cas à faible occupation, `runs/unet_3500/best.pt` reste le meilleur
+checkpoint.
 
 Détail du modèle 2 500 vues sur les 100 spectres à 10–50 porteuses
 (`runs/unet_2500/best.pt`, seuil 0,70, `min_interval_bins=6`,
