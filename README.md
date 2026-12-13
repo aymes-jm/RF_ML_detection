@@ -463,12 +463,18 @@ checkpoint, où ils ont été réglés sur le jeu de validation.
 | **3 500 vues, dont 1 000 à 0–50 / 60 Mbaud** | 10–50 porteuses | **99 / 100 (99,0 %)** | **100,00 %** |
 | **3 500 vues, dont 1 000 à 0–50 / 60 Mbaud** | 0–10 porteuses | **85 / 100 (85,0 %)** | **100,00 %** |
 | **3 500 vues, dont 1 000 à 0–50 / 60 Mbaud** | 0–50 porteuses, 100 kbaud–60 Mbaud | **95 / 100 (95,0 %)** | **100,00 %** |
+| **3 500 vues, dont 1 000 à 0–50 / 60 Mbaud** | 0–50 porteuses, bords lissés 2 MHz | **95 / 100 (95,0 %)** | **99,96 %** |
 
 Détail du modèle 3 500 vues (`runs/unet_3500/best.pt`, seuil 0,65) :
 
 - test interne : **336 / 350 (96,0 %)** ;
 - 100 spectres 0–50 porteuses / 100 kbaud–60 Mbaud : **95 / 100 (95,0 %)**,
   2 425 / 2 425 porteuses détectées, 14 fausses alarmes ;
+- 100 spectres 0–50 porteuses avec bords lissés sur 2 MHz (graine 2031) :
+  **95 / 100 (95,0 %)**, 2 393 / 2 394 porteuses, 22 fausses alarmes. Avec la
+  même graine mais des bords abrupts, le score est de 96 / 100 avec les mêmes
+  2 393 porteuses : le lissage ne dégrade donc pas la détection. Une seule des
+  22 fausses alarmes est située à moins de 1,5 MHz des bords ±36 MHz ;
 - 100 spectres 10–50 porteuses : **99 / 100 (99,0 %)**, 3 063 / 3 063
   porteuses, 2 fausses alarmes ;
 - 100 spectres 0–10 porteuses : **85 / 100 (85,0 %)**, 484 / 484 porteuses,
