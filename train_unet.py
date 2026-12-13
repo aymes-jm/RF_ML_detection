@@ -152,6 +152,52 @@ def load_dataset(data_dir: Path, max_samples: int = 0) -> LoadedDataset:
     )
 
 
+def concat_datasets(
+    primary: LoadedDataset,
+    extra: LoadedDataset,
+) -> LoadedDataset:
+    """Concatène deux datasets en réindexant les identifiants du second.
+
+    Les deux jeux doivent partager le même axe fréquentiel et le même
+    transpondeur. Les identifiants de ``extra`` sont décalés pour rester
+    uniques.
+    """
+
+    if primary.freq_hz.shape != extra.freq_hz.shape or not np.allclose(
+        primary.freq_hz,
+        extra.freq_hz,
+    ):
+        raise ValueError("Axes fréquentiels incompatibles entre les datasets.")
+    if not (
+        np.isclose(primary.transponder_start_hz, extra.transponder_start_hz)
+        and np.isclose(primary.transponder_end_hz, extra.transponder_end_hz)
+    ):
+        raise ValueError("Transpondeurs incompatibles entre les datasets.")
+
+    offset = int(primary.sample_ids.max()) + 1 if primary.sample_ids.size else 0
+    extra_ids = np.arange(
+        offset,
+        offset + int(len(extra.sample_ids)),
+        dtype=np.int64,
+    )
+    sample_ids = np.concatenate([primary.sample_ids, extra_ids])
+    intervals = list(primary.intervals) + list(extra.intervals)
+    return LoadedDataset(
+        x=np.concatenate([primary.x, extra.x], axis=0),
+        y=np.concatenate([primary.y, extra.y], axis=0),
+        freq_hz=primary.freq_hz,
+        sample_ids=sample_ids,
+        intervals=intervals,
+        transponder_start_hz=primary.transponder_start_hz,
+        transponder_end_hz=primary.transponder_end_hz,
+        config=primary.config,
+        sample_to_index={
+            int(sample_id): index
+            for index, sample_id in enumerate(sample_ids.tolist())
+        },
+    )
+
+
 def split_indices(
     n_samples: int,
     val_fraction: float,
@@ -663,6 +709,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--data-dir", type=Path, default=Path("simulated_spectra"))
+    parser.add_argument(
+        "--extra-data-dir",
+        type=Path,
+        default=None,
+        help="Dataset supplémentaire concaténé à --data-dir.",
+    )
     parser.add_argument("--output-dir", type=Path, default=Path("runs/unet"))
     parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument("--batch-size", type=int, default=8)
@@ -728,6 +780,16 @@ def main(argv: list[str] | None = None) -> int:
         torch.backends.cudnn.benchmark = True
 
     data = load_dataset(args.data_dir, max_samples=args.max_samples)
+    if args.extra_data_dir is not None:
+        extra_data = load_dataset(
+            args.extra_data_dir,
+            max_samples=args.max_samples,
+        )
+        data = concat_datasets(data, extra_data)
+        print(
+            f"Dataset       : {len(data.sample_ids)} vues "
+            f"({args.data_dir} + {args.extra_data_dir})"
+        )
 
     n_fft = int(data.x.shape[-1])
     downsampling = 2**args.depth

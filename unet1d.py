@@ -265,8 +265,15 @@ def metrics_from_stats(stats: dict[str, int]) -> dict[str, float]:
     eps = 1e-9
     precision = tp / (tp + fp + eps)
     recall = tp / (tp + fn + eps)
-    dice = 2.0 * tp / (2.0 * tp + fp + fn + eps)
-    iou = tp / (tp + fp + fn + eps)
+    if tp == 0.0 and fp == 0.0 and fn == 0.0:
+        # Deux masques vides : la segmentation est parfaite.
+        dice = 1.0
+        iou = 1.0
+        precision = 1.0
+        recall = 1.0
+    else:
+        dice = 2.0 * tp / (2.0 * tp + fp + fn + eps)
+        iou = tp / (tp + fp + fn + eps)
     accuracy = (tp + tn) / (tp + tn + fp + fn + eps)
     return {
         "dice": dice,
@@ -364,6 +371,9 @@ def binary_metrics(prediction: np.ndarray, target: np.ndarray) -> BinaryMetrics:
     fp = int(np.sum(prediction & ~target))
     fn = int(np.sum(~prediction & target))
     eps = 1e-9
+    if tp == 0 and fp == 0 and fn == 0:
+        # Deux masques vides : Dice et IoU valent 1 par convention.
+        return BinaryMetrics(dice=1.0, iou=1.0, precision=1.0, recall=1.0)
     return BinaryMetrics(
         dice=2.0 * tp / (2.0 * tp + fp + fn + eps),
         iou=tp / (tp + fp + fn + eps),

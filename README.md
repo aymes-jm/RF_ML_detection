@@ -178,6 +178,27 @@ python train_unet.py \
     --amp
 ```
 
+Pour ajouter des cas à faible nombre de porteuses, générer un second jeu et
+le concaténer avec `--extra-data-dir` :
+
+```bash
+python simulate_transponder.py \
+    --n-samples 500 \
+    --output-dir data/simulated_low_500 \
+    --seed 123 \
+    --n-carriers-min 0 \
+    --n-carriers-max 10
+
+python train_unet.py \
+    --data-dir data/simulated_2000 \
+    --extra-data-dir data/simulated_low_500 \
+    --output-dir runs/unet_2500 \
+    --epochs 100 \
+    --batch-size 16 \
+    --gap-weight 10 \
+    --amp
+```
+
 Le script :
 
 1. charge les `.npz` du dataset ;
@@ -197,6 +218,8 @@ Options utiles :
 
 | Option | Défaut | Rôle |
 |---|---|---|
+| `--data-dir` | `simulated_spectra` | Dataset principal |
+| `--extra-data-dir` | aucun | Dataset supplémentaire concaténé (identifiants réindexés) |
 | `--epochs` | `100` | Nombre maximal d'époques |
 | `--batch-size` | `8` | Taille de batch |
 | `--lr` | `1e-3` | Pas d'apprentissage initial |
@@ -234,6 +257,15 @@ sur 200 vues de validation (seuil 0,65, `min_interval_bins=6`,
 Validation : succès strict 184/200 (92,0 %)
 Test       : loss 0.0499  dice 0.9968  iou 0.9937
              precision 0.9981  recall 0.9956
+```
+
+Run sur 2 500 vues, dont 500 cas supplémentaires de 0 à 10 porteuses
+(seuil réglé à 0,70) :
+
+```text
+Validation : succès strict 235/250 (94,0 %)
+Test       : loss 0.0235  dice 0.9963  iou 0.9926
+             precision 0.9988  recall 0.9938
 ```
 
 ![Courbes d'entraînement](docs/unet_training_curves.png)
@@ -304,9 +336,9 @@ graine différente.
 
 ```bash
 python evaluate_unet.py \
-    --checkpoint runs/unet_2000/best.pt \
+    --checkpoint runs/unet_2500/best.pt \
     --reference-data-dir simulated_spectra \
-    --output-dir runs/unet_2000/eval_100_new \
+    --output-dir runs/unet_2500/eval_100_full \
     --n-samples 100 \
     --generation-seed 2026
 ```
@@ -318,20 +350,37 @@ Pour évaluer un dataset déjà généré :
 
 ```bash
 python evaluate_unet.py \
-    --checkpoint runs/unet_2000/best.pt \
+    --checkpoint runs/unet_2500/best.pt \
     --new-data-dir /chemin/vers/spectres_nouveaux \
-    --output-dir runs/unet_2000/eval_100_new
+    --output-dir runs/unet_2500/eval_100_full
+```
+
+Pour évaluer un jeu à faible nombre de porteuses, le générer d'abord avec la
+plage souhaitée :
+
+```bash
+python simulate_transponder.py \
+    --n-samples 100 \
+    --output-dir runs/unet_2500/eval_100_low/generated_spectra \
+    --seed 2027 \
+    --n-carriers-min 0 \
+    --n-carriers-max 10
+
+python evaluate_unet.py \
+    --checkpoint runs/unet_2500/best.pt \
+    --new-data-dir runs/unet_2500/eval_100_low/generated_spectra \
+    --output-dir runs/unet_2500/eval_100_low
 ```
 
 Pour n'évaluer qu'un sous-ensemble d'un run (par exemple la validation) :
 
 ```bash
 python evaluate_unet.py \
-    --checkpoint runs/unet_2000/best.pt \
-    --new-data-dir data/simulated_2000 \
-    --split-json runs/unet_2000/split.json \
+    --checkpoint runs/unet_2500/best.pt \
+    --new-data-dir data/simulated_2500 \
+    --split-json runs/unet_2500/split.json \
     --split val \
-    --output-dir runs/unet_2000/eval_val
+    --output-dir runs/unet_2500/eval_val
 ```
 
 ### Critères de succès
@@ -355,13 +404,46 @@ Les 100 spectres sont générés avec la graine 2026, distincte de celle de
 l'entraînement. Le seuil et le post-traitement sont lus automatiquement dans le
 checkpoint, où ils ont été réglés sur le jeu de validation.
 
-| Modèle | Succès global strict | Porteuses détectées | Manquées | Fausses alarmes |
-|---|---:|---:|---:|---:|
-| 100 vues, sans pondération | 44 / 100 (44,0 %) | 96,70 % | 101 | 20 |
-| **2 000 vues, `--gap-weight 10`** | **94 / 100 (94,0 %)** | **99,97 %** | **1** | **6** |
+| Modèle | Jeu évalué | Succès global strict | Porteuses détectées |
+|---|---|---:|---:|
+| 100 vues, sans pondération | 10–50 porteuses | 44 / 100 (44,0 %) | 96,70 % |
+| 2 000 vues, `--gap-weight 10` | 10–50 porteuses | 94 / 100 (94,0 %) | 99,97 % |
+| **2 500 vues, dont 500 à 0–10** | 10–50 porteuses | **99 / 100 (99,0 %)** | **100,00 %** |
+| **2 500 vues, dont 500 à 0–10** | 0–10 porteuses | **81 / 100 (81,0 %)** | **99,79 %** |
 
-Détail du modèle amélioré (`runs/unet_2000/best.pt`, seuil 0,65,
-`min_interval_bins=6`, `max_hole_bins=0`) :
+Détail du modèle 2 500 vues sur les 100 spectres à 10–50 porteuses
+(`runs/unet_2500/best.pt`, seuil 0,70, `min_interval_bins=6`,
+`max_hole_bins=0`) :
+
+| Indicateur | Résultat |
+|---|---:|
+| Succès global (strict) | **99 / 100 (99,0 %)** |
+| Succès masque | **100 / 100 (100,0 %)** |
+| Dice moyen | 0,9965 |
+| IoU moyen | 0,9930 |
+| Porteuses détectées | 3 063 / 3 063 (100,00 %) |
+| Porteuses manquées | 0 |
+| Fausses alarmes | 1 (0,01 par vue) |
+
+Sur un jeu séparé de 100 spectres à **0–10 porteuses** (graine 2027), le même
+modèle obtient :
+
+| Indicateur | Résultat |
+|---|---:|
+| Succès global (strict) | **81 / 100 (81,0 %)** |
+| Succès masque | 99 / 100 (99,0 %) |
+| Dice moyen | 0,9949 |
+| Porteuses détectées | 483 / 484 (99,79 %) |
+| Vues à 0 porteuse | 12 / 12 (100,0 %) |
+
+Les 19 vues en échec sur ce jeu sont presque toutes des fausses alarmes dans
+les larges bandes vides : le modèle confond parfois un sommet d'ondulation de
+canal (jusqu'à 5 dB crête-à-crête) avec une porteuse de faible SNR. Ces
+échecs sont corrélés à une ondulation plus forte et à un moyennage plus
+faible, donc à un plancher de bruit plus fluctuant.
+
+Détail du modèle 2 000 vues sur les 100 spectres à 10–50 porteuses
+(`runs/unet_2000/best.pt`, seuil 0,65) :
 
 | Indicateur | Résultat |
 |---|---:|
@@ -420,7 +502,10 @@ Chaque vue contient `n_fft = 8192` bins par défaut, soit une résolution de
 
 ### Porteuses
 
-- Nombre de porteuses : 10 à 50.
+- Nombre de porteuses : 10 à 50 par défaut, mais la plage est configurable,
+  y compris jusqu'à 0 porteuse (`--n-carriers-min 0`). Une vue sans porteuse
+  ne contient alors que le bruit et l'ondulation de canal, avec un masque et
+  une liste d'intervalles vides.
 - Rythme symbole : tirage log-uniforme dans la plage demandée, puis contraint
   au budget fréquentiel du transpondeur.
 - Rolloff SRRC : 0,05 à 0,40 par pas de 0,05.
@@ -537,6 +622,8 @@ Les tests vérifient notamment :
 - le respect de la bande du transpondeur ;
 - la cohérence entre `mask` et `intervals_hz` ;
 - la reproductibilité à graine fixée ;
+- les vues sans porteuse et les masques vides ;
+- la concaténation de datasets supplémentaires ;
 - l'écriture des fichiers de dataset ;
 - la génération des vues PNG d'ensemble et individuelles ;
 - la forme de sortie du U-Net, la loss et le découpage train/val/test ;

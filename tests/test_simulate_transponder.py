@@ -88,6 +88,17 @@ def test_generate_sample_geometry_and_labels() -> None:
     assert int(np.sum(transitions == -1)) == len(sample.carriers)
 
 
+def test_zero_carrier_view_is_noise_only() -> None:
+    cfg = small_config(n_carriers_min=0, n_carriers_max=0)
+    sample = generate_sample(cfg, np.random.default_rng(7), sample_id=0)
+
+    assert sample.carriers == []
+    assert sample.intervals_hz.shape == (0, 2)
+    assert not sample.mask.any()
+    assert np.all(np.isfinite(sample.psd_db))
+    assert sample.metadata()["n_carriers"] == 0
+
+
 def test_signal_psd_is_zero_outside_transponder() -> None:
     cfg = small_config()
     sample = generate_sample(cfg, np.random.default_rng(3), sample_id=0)

@@ -95,7 +95,7 @@ class SimConfig:
             raise ValueError("La BW du transpondeur ne peut pas dépasser Fe.")
         if self.n_fft < 256 or self.n_fft & (self.n_fft - 1):
             raise ValueError("n_fft doit être une puissance de 2 >= 256.")
-        if not (1 <= self.n_carriers_min <= self.n_carriers_max):
+        if not (0 <= self.n_carriers_min <= self.n_carriers_max):
             raise ValueError("Plage du nombre de porteuses invalide.")
         if not (0 < self.symbol_rate_min_hz < self.symbol_rate_max_hz):
             raise ValueError("Plage de rythme symbole invalide.")
@@ -174,7 +174,7 @@ class SpectrumSample:
     def intervals_hz(self) -> np.ndarray:
         return np.asarray(
             [[c.start_hz, c.end_hz] for c in self.carriers], dtype=np.float64
-        )
+        ).reshape(-1, 2)
 
     def metadata(self, file: str | None = None) -> dict[str, Any]:
         meta: dict[str, Any] = {
@@ -287,6 +287,8 @@ def _sample_carrier_layout(rng: np.random.Generator, cfg: SimConfig) -> list[Car
     """Tire un lot de porteuses disjointes et les place dans le transpondeur."""
 
     n_carriers = int(rng.integers(cfg.n_carriers_min, cfg.n_carriers_max + 1))
+    if n_carriers == 0:
+        return []
     betas = rng.choice(np.asarray(cfg.rolloffs, dtype=np.float64), size=n_carriers)
 
     # Marge aléatoire aux bords du transpondeur.
@@ -320,6 +322,9 @@ def _sample_carrier_layout(rng: np.random.Generator, cfg: SimConfig) -> list[Car
 
     lower = cfg.symbol_rate_min_hz * (1.0 + betas)
     upper = cfg.symbol_rate_max_hz * (1.0 + betas)
+    # Avec très peu de porteuses, l'occupation tirée peut dépasser la largeur
+    # maximale atteignable : on la plafonne au budget réel.
+    target_occupied = min(target_occupied, float(upper.sum()))
     widths = _scale_to_total(widths, target_occupied, lower, upper)
 
     # Mélange l'ordre des largeurs pour ne pas corréler taille et position.

@@ -11,11 +11,12 @@ from simulate_transponder import SimConfig, generate_dataset
 from train_unet import (
     SpectrumDataset,
     compute_normalization,
+    concat_datasets,
     load_dataset,
     main,
     split_indices,
 )
-from unet1d import BCEDiceLoss, UNet1D, mask_to_intervals
+from unet1d import BCEDiceLoss, UNet1D, binary_metrics, mask_to_intervals
 
 
 @pytest.fixture(scope="module")
@@ -80,6 +81,33 @@ def test_load_dataset_and_normalization(tiny_dataset: Path) -> None:
     assert x.dtype == torch.float32
     assert y.dtype == torch.float32
     assert sample_id.dtype == torch.long
+
+
+def test_binary_metrics_empty_masks_are_perfect() -> None:
+    empty = np.zeros(64, dtype=bool)
+    metrics = binary_metrics(empty, empty)
+    assert metrics.dice == 1.0
+    assert metrics.iou == 1.0
+    assert metrics.precision == 1.0
+    assert metrics.recall == 1.0
+
+    not_empty = empty.copy()
+    not_empty[10:20] = True
+    false_alarm = binary_metrics(not_empty, empty)
+    assert false_alarm.dice == 0.0
+    assert false_alarm.recall == 0.0
+
+
+def test_concat_datasets_reindexes_ids(tiny_dataset: Path) -> None:
+    first = load_dataset(tiny_dataset)
+    second = load_dataset(tiny_dataset)
+    combined = concat_datasets(first, second)
+    assert combined.x.shape[0] == 16
+    assert combined.y.shape[0] == 16
+    assert len(combined.intervals) == 16
+    assert len(set(combined.sample_ids.tolist())) == 16
+    assert combined.sample_ids.max() >= 8
+    assert combined.sample_to_index[int(combined.sample_ids[-1])] == 15
 
 
 def test_mask_to_intervals_respects_transponder_bounds() -> None:
