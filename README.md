@@ -1,0 +1,572 @@
+# Génération de spectres de transpondeur satellite
+
+Ce dépôt contient la première brique du projet : un script Python qui génère
+des **vues simulées de spectres moyennés de transpondeur**, avec la vérité
+terrain des intervalles de fréquence occupés par chaque porteuse.
+
+La cible finale est un réseau de neurones (par exemple un U-Net 1D) qui, à
+partir de la PSD moyennée, produit un masque ou des intervalles de fréquences
+où se trouve une porteuse unique.
+
+## Aperçu visuel
+
+![Aperçu de spectres simulés](docs/spectrum_overview.png)
+
+*Grille de 12 vues du dataset `simulated_spectra/`. Les zones orange
+correspondent aux supports de porteuses de vérité terrain.*
+
+![Exemple de spectre](docs/sample_spectrum_000000.png)
+
+## Fichiers
+
+- `simulate_transponder.py` : générateur et CLI.
+- `plot_spectra.py` : génération de vues PNG depuis un dataset existant.
+- `unet1d.py` : U-Net 1D, loss BCE + Dice et post-traitement des masques.
+- `train_unet.py` : entraînement, validation, test et sauvegarde des prédictions.
+- `evaluate_unet.py` : évaluation sur de nouveaux spectres et calcul du taux de
+  succès.
+- `tests/test_simulate_transponder.py` : tests de géométrie, labels, SRRC et
+  reproductibilité.
+- `tests/test_plot_spectra.py` : test du rendu PNG.
+- `tests/test_train_unet.py` : tests du réseau, du découpage et de
+  l'entraînement de bout en bout.
+- `tests/test_evaluate_unet.py` : tests de l'appariement d'intervalles et de
+  l'évaluation de bout en bout.
+- `requirements.txt` : dépendances de simulation et de tracé.
+- `requirements-train.txt` : dépendances supplémentaires pour l'entraînement.
+- `docs/spectrum_overview.png` : aperçu de 12 vues simulées.
+- `docs/sample_spectrum_000000.png` : exemple de vue individuelle.
+- `docs/unet_training_curves.png` : courbes de loss et de Dice d'un run.
+- `docs/unet_prediction_example.png` : exemple de prédiction du U-Net.
+- `docs/unet_eval_failure_example.png` : exemple de vue en échec (intervalles
+  fusionnés).
+- `README.md` : ce document.
+
+## Installation
+
+Un environnement virtuel `.venv` est déjà présent dans le répertoire. Pour
+l'activer :
+
+```bash
+source .venv/bin/activate
+```
+
+Pour le recréer ou l'installer sur une autre machine :
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+```
+
+`matplotlib` n'est nécessaire que pour l'option `--plots`.
+
+## Utilisation rapide
+
+```bash
+# 100 vues, 3 figures de contrôle
+python3 simulate_transponder.py \
+    --n-samples 100 \
+    --output-dir data/simulated \
+    --seed 42 \
+    --plots 3
+```
+
+Aide complète :
+
+```bash
+python3 simulate_transponder.py --help
+```
+
+Exemple avec les paramètres du cahier des charges :
+
+```bash
+python3 simulate_transponder.py \
+    --sample-rate-mhz 80 \
+    --bandwidth-mhz 72 \
+    --n-carriers-min 10 \
+    --n-carriers-max 50 \
+    --symbol-rate-min-kbaud 100 \
+    --symbol-rate-max-mbaud 40 \
+    --snr-min-db 1 \
+    --snr-max-db 20 \
+    --avg-min 16 \
+    --avg-max 256 \
+    --ripple-max-db 5 \
+    --ripple-cycles-max 5 \
+    --n-samples 1000
+```
+
+## Aperçu PNG d'un dataset existant
+
+Le script `plot_spectra.py` relit un dataset déjà généré et crée une vue
+d'ensemble en grille :
+
+```bash
+python plot_spectra.py --dataset-dir simulated_spectra
+```
+
+Sortie :
+
+```text
+simulated_spectra/plots/overview.png
+```
+
+Pour ajouter quelques PNG individuels :
+
+```bash
+python plot_spectra.py --dataset-dir simulated_spectra --individual 5
+```
+
+Pour générer un PNG pour toutes les vues :
+
+```bash
+python plot_spectra.py --dataset-dir simulated_spectra --all
+```
+
+Le dataset actuellement présent dans `simulated_spectra/` possède déjà :
+
+- `simulated_spectra/plots/overview.png` : grille de 12 vues ;
+- `simulated_spectra/plots/sample_000000.png` à
+  `sample_000099.png` : une vue PNG pour chacune des 100 vues.
+
+## Entraînement du U-Net 1D
+
+### Installation des dépendances
+
+```bash
+python -m pip install -r requirements-train.txt
+```
+
+Vérification du GPU :
+
+```bash
+python -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU')"
+```
+
+Avec une RTX A4000 laptop (8 Go), les tailles par défaut passent sans
+difficulté : le modèle de base (32 canaux, profondeur 5) compte environ
+10,5 M paramètres et tient largement en mémoire vidéo avec un batch de 8.
+
+### Lancement
+
+```bash
+python train_unet.py \
+    --data-dir simulated_spectra \
+    --output-dir runs/unet \
+    --epochs 100 \
+    --batch-size 8 \
+    --amp
+```
+
+Pour améliorer la séparation des porteuses accolées, le levier le plus
+efficace est d'augmenter fortement le nombre de vues et de pondérer les bins
+de gap dans la loss :
+
+```bash
+python simulate_transponder.py \
+    --n-samples 2000 \
+    --output-dir data/simulated_2000 \
+    --seed 7
+
+python train_unet.py \
+    --data-dir data/simulated_2000 \
+    --output-dir runs/unet_2000 \
+    --epochs 100 \
+    --batch-size 16 \
+    --gap-weight 10 \
+    --amp
+```
+
+Le script :
+
+1. charge les `.npz` du dataset ;
+2. normalise les PSD avec la moyenne et l'écart-type du jeu d'entraînement ;
+3. découpe les vues en `train` / `val` / `test` (10 % / 10 % par défaut,
+   graine fixée) ;
+4. entraîne le U-Net avec la loss `BCE + Dice`, un optimiseur AdamW, un
+   scheduler cosinus, du mixed precision (`--amp`) et un early stopping ;
+5. restaure le meilleur checkpoint selon le Dice de validation ;
+6. règle automatiquement le seuil et le post-traitement (`min_interval_bins`,
+   `max_hole_bins`) sur le jeu de validation, en maximisant le nombre de vues
+   où toutes les porteuses sont séparées correctement ;
+7. évalue le modèle sur le jeu de test, puis écrit les masques et intervalles
+   prédits.
+
+Options utiles :
+
+| Option | Défaut | Rôle |
+|---|---|---|
+| `--epochs` | `100` | Nombre maximal d'époques |
+| `--batch-size` | `8` | Taille de batch |
+| `--lr` | `1e-3` | Pas d'apprentissage initial |
+| `--base-channels` | `32` | Canaux du premier niveau |
+| `--depth` | `5` | Niveaux d'encodeur (`n_fft` doit être divisible par `2^depth`) |
+| `--loss` | `bce_dice` | `bce`, `dice` ou `bce_dice` |
+| `--threshold` | `0.5` | Seuil initial, réoptimisé sur la validation |
+| `--min-interval-bins` | `3` | Largeur minimale d'un intervalle, réoptimisée |
+| `--max-hole-bins` | `0` | Trous internes rebouchés ; `0` préserve les gaps étroits |
+| `--gap-weight` | `0.0` | Pondération BCE des bins de gap proches des porteuses |
+| `--gap-radius` | `2` | Rayon de la zone de gap pondérée |
+| `--patience` | `20` | Époques sans amélioration avant arrêt |
+| `--prediction-plots` | `3` | Nombre de figures de contrôle |
+| `--device` | `auto` | `auto`, `cpu` ou `cuda` |
+| `--amp` / `--no-amp` | activé | Mixed precision sur CUDA |
+
+Augmenter `--patience` et `--max-samples` (0 = toutes les vues) permet
+d'allonger l'entraînement. Pour un vrai apprentissage, générer au moins
+quelques milliers de vues, le dataset actuel de 100 vues ne servant que de
+validation fonctionnelle.
+
+### Exemple de résultat
+
+Run de référence sur 100 vues (early stopping, Dice de validation 0,9946) :
+
+```text
+Test : loss 0.0234  dice 0.9924  iou 0.9849  precision 0.9960  recall 0.9888
+```
+
+Run sur 2 000 vues avec `--gap-weight 10`, après réglage du post-traitement
+sur 200 vues de validation (seuil 0,65, `min_interval_bins=6`,
+`max_hole_bins=0`) :
+
+```text
+Validation : succès strict 184/200 (92,0 %)
+Test       : loss 0.0499  dice 0.9968  iou 0.9937
+             precision 0.9981  recall 0.9956
+```
+
+![Courbes d'entraînement](docs/unet_training_curves.png)
+
+![Exemple de prédiction](docs/unet_prediction_example.png)
+
+*En haut en vert : les intervalles de vérité terrain. En orange : les zones
+prédites par le U-Net. Le Dice est calculé sur le masque binaire, pas sur les
+intervalles.*
+
+Ces chiffres sont obtenus sur seulement 10 vues de test, avec des spectres
+simulés très proches du modèle de génération ; ils valident le pipeline, pas
+la robustesse en conditions réelles.
+
+### Sorties d'un run
+
+```text
+runs/unet/
+├── best.pt                  # meilleur modèle (Dice de validation)
+├── last.pt                  # dernier modèle
+├── history.csv              # loss et métriques par époque
+├── training_curves.png      # courbes de loss et de Dice
+├── split.json               # identifiants des vues train/val/test
+├── training_config.json     # hyperparamètres, device, normalisation
+├── postprocess.json          # seuil et post-traitement réglés sur la validation
+├── test_metrics.json        # Dice, IoU, précision, rappel sur le test
+├── test_predictions.jsonl   # un enregistrement par vue de test
+├── predictions/             # probabilité, masque et intervalles par vue
+│   └── sample_XXXXXX.npz
+└── prediction_plots/        # figures de contrôle
+    └── sample_XXXXXX.png
+```
+
+Chaque fichier `predictions/sample_XXXXXX.npz` contient :
+
+| Tableau | Description |
+|---|---|
+| `freq_hz` | Axe fréquentiel en Hz |
+| `probability` | Probabilité par bin après sigmoïde |
+| `pred_mask` | Masque binaire prédit |
+| `true_mask` | Masque de vérité terrain |
+| `pred_intervals_hz` | Intervalles prédits après post-traitement |
+| `true_intervals_hz` | Intervalles de vérité terrain |
+
+Chargement d'un checkpoint pour une utilisation ultérieure :
+
+```python
+import torch
+from unet1d import UNet1D
+
+checkpoint = torch.load("runs/unet/best.pt", map_location="cpu", weights_only=False)
+model = UNet1D(**checkpoint["model_kwargs"])
+model.load_state_dict(checkpoint["model_state"])
+model.eval()
+
+mean = checkpoint["norm_mean"]
+std = checkpoint["norm_std"]
+```
+
+## Évaluation sur 100 nouveaux spectres
+
+`evaluate_unet.py` mesure le taux de succès d'un modèle entraîné sur des
+spectres **jamais vus pendant l'entraînement**. Par défaut, il génère lui-même
+100 nouvelles vues avec la configuration du dataset de référence, mais une
+graine différente.
+
+### Lancement
+
+```bash
+python evaluate_unet.py \
+    --checkpoint runs/unet_2000/best.pt \
+    --reference-data-dir simulated_spectra \
+    --output-dir runs/unet_2000/eval_100_new \
+    --n-samples 100 \
+    --generation-seed 2026
+```
+
+Le seuil et le post-traitement sont lus dans le checkpoint. Ils peuvent être
+surchargés par `--threshold`, `--min-interval-bins` et `--max-hole-bins`.
+
+Pour évaluer un dataset déjà généré :
+
+```bash
+python evaluate_unet.py \
+    --checkpoint runs/unet_2000/best.pt \
+    --new-data-dir /chemin/vers/spectres_nouveaux \
+    --output-dir runs/unet_2000/eval_100_new
+```
+
+Pour n'évaluer qu'un sous-ensemble d'un run (par exemple la validation) :
+
+```bash
+python evaluate_unet.py \
+    --checkpoint runs/unet_2000/best.pt \
+    --new-data-dir data/simulated_2000 \
+    --split-json runs/unet_2000/split.json \
+    --split val \
+    --output-dir runs/unet_2000/eval_val
+```
+
+### Critères de succès
+
+Le script distingue trois niveaux :
+
+- **succès masque** : Dice ≥ `--dice-threshold` (0,95 par défaut) et IoU
+  ≥ `--iou-threshold` (0,90) sur le masque binaire ;
+- **succès porteuses** : aucune porteuse manquée, aucune fausse alarme, avec
+  un appariement intervalle vrai / intervalle prédit d'IoU ≥
+  `--interval-iou-threshold` (0,50) ;
+- **succès global** : les deux conditions à la fois (`--criterion both`).
+
+Les tolérances sont réglables avec `--max-missed-carriers` et
+`--max-extra-intervals`. Pour ne mesurer que le masque ou seulement les
+porteuses, utiliser `--criterion mask` ou `--criterion carriers`.
+
+### Résultat obtenu
+
+Les 100 spectres sont générés avec la graine 2026, distincte de celle de
+l'entraînement. Le seuil et le post-traitement sont lus automatiquement dans le
+checkpoint, où ils ont été réglés sur le jeu de validation.
+
+| Modèle | Succès global strict | Porteuses détectées | Manquées | Fausses alarmes |
+|---|---:|---:|---:|---:|
+| 100 vues, sans pondération | 44 / 100 (44,0 %) | 96,70 % | 101 | 20 |
+| **2 000 vues, `--gap-weight 10`** | **94 / 100 (94,0 %)** | **99,97 %** | **1** | **6** |
+
+Détail du modèle amélioré (`runs/unet_2000/best.pt`, seuil 0,65,
+`min_interval_bins=6`, `max_hole_bins=0`) :
+
+| Indicateur | Résultat |
+|---|---:|
+| Succès global (strict) | **94 / 100 (94,0 %)** |
+| Succès masque | **100 / 100 (100,0 %)** |
+| Succès porteuses | 94 / 100 (94,0 %) |
+| Dice moyen | 0,9968 |
+| IoU moyen | 0,9936 |
+| Porteuses détectées | 3 062 / 3 063 (99,97 %) |
+| Porteuses manquées | 1 (0,03 %) |
+| Fausses alarmes | 6 (0,06 par vue) |
+
+Sur les 6 vues en échec, il reste une porteuse fusionnée avec une voisine,
+deux fragments d'intervalle et quatre fausses alarmes isolées. La fusion de
+porteuses accolées n'est donc plus le mode d'échec dominant.
+
+Sur le modèle initial de 100 vues, 98 des 101 porteuses manquées étaient
+absorbées dans un intervalle fusionné avec une voisine : c'est ce défaut que
+la pondération des gaps et le volume de données ont corrigé.
+
+À titre de sensibilité sur l'ancien modèle, en tolérant **une** porteuse
+manquée par vue (`--max-missed-carriers 1`), le succès global passait de 44 %
+à 68 %. Le critère strict par défaut reste 0 porteuse manquée et 0 fausse
+alarme.
+
+Exemple de vue en échec de l'ancien modèle :
+
+![Exemple de vue en échec](docs/unet_eval_failure_example.png)
+
+### Sorties
+
+```text
+runs/unet/eval_100_new/
+├── generated_spectra/        # 100 nouveaux spectres et leur vérité terrain
+├── predictions/              # probabilité, masque et intervalles par vue
+├── failures/                 # figures des vues en échec
+├── summary.json              # taux de succès et métriques agrégées
+├── per_sample.csv            # une ligne par vue
+└── report.md                 # rapport lisible
+```
+
+`report.md` contient aussi les taux de détection par tranche de SNR et par
+tranche de débit symbole.
+
+## Modèle de simulation
+
+### Bande de base complexe
+
+Le signal est modélisé en **bande de base complexe** à `Fe = 80 MHz`. L'axe des
+fréquences est donc `[-Fe/2, +Fe/2] = [-40, +40] MHz`, et le transpondeur de
+72 MHz occupe `[-36, +36] MHz`. C'est cohérent avec un échantillonnage I/Q à
+80 Msps ; un échantillonnage réel à 80 Msps ne pourrait pas couvrir 72 MHz.
+
+Chaque vue contient `n_fft = 8192` bins par défaut, soit une résolution de
+`80e6 / 8192 ≈ 9,77 kHz`.
+
+### Porteuses
+
+- Nombre de porteuses : 10 à 50.
+- Rythme symbole : tirage log-uniforme dans la plage demandée, puis contraint
+  au budget fréquentiel du transpondeur.
+- Rolloff SRRC : 0,05 à 0,40 par pas de 0,05.
+- Supports disjoints, avec possibilité d'espacements très faibles. Par défaut,
+  l'espacement minimal visé est de 2 bins FFT (≈ 19,5 kHz), afin que deux
+  porteuses accolées restent séparables dans le masque binaire. Si la
+  résolution FFT est volontairement réduite, ce minimum est abaissé
+  automatiquement pour rester faisable.
+- SNR intégré sur le support occupé, entre 1 et 20 dB, avant bruit additif.
+
+La PSD d'une porteuse suit le gabarit `|H(f)|²` d'un filtre SRRC. Elle est
+normalisée pour que la puissance totale intégrée soit
+`SNR_lin * N0 * BW_occupée`, où `N0` est la PSD du bruit.
+
+Conséquence : sur le spectre tracé, le niveau du plateau vaut approximativement
+`10 log10(1 + SNR_lin * (1 + rolloff))` au-dessus du plancher de bruit (le
+signal et le bruit s'ajoutent ; le facteur `1 + rolloff` vient de la
+normalisation du gabarit SRRC). Le SNR stocké dans les métadonnées reste le
+rapport signal/bruit intégré.
+
+### Bruit et moyennage
+
+Le script ne reconstruit pas un long signal temporel : il synthétise
+directement des périodogrammes complexes, ce qui est équivalent pour une vue
+PSD et beaucoup plus efficace.
+
+- Bruit complexe gaussien de PSD moyenne `N0 = 1` par bin. Les niveaux sont
+  donc relatifs (pas en dBm) ; le plancher de bruit moyen est à 0 dB.
+- Phase du signal randomisée à chaque période pour représenter la modulation.
+- Moyennage de 16, 32, 64, 128 ou 256 périodogrammes, tiré uniformément.
+- Les fluctuations de bruit suivent donc naturellement la statistique d'un
+  périodogramme moyenné.
+
+### Canal transpondeur
+
+Une ondulation sinusoïdale en puissance est appliquée à l'intérieur du
+transpondeur :
+
+- amplitude crête-à-crête de 0 à 5 dB ;
+- 0 à 5 cycles sur la bande ;
+- phase aléatoire ;
+- 0 cycle signifie pas d'ondulation.
+
+Le gain du canal est appliqué au signal et au bruit dans la bande du
+transpondeur. Le bruit hors transpondeur reste au niveau nominal.
+
+### Placement des porteuses
+
+1. Tirage du nombre de porteuses, des rolloffs et des SNR.
+2. Tirage de rythmes symboles log-uniforme, puis mise à l'échelle sous
+   contraintes (`Rs >= 100 kbaud`, budget fréquentiel).
+3. Répartition des gaps, avec une proportion de gaps forcés au minimum pour
+   obtenir des porteuses presque accolées.
+4. Vérification que les supports sont disjoints et restent dans les 72 MHz.
+
+## Sorties
+
+Pour chaque vue, un fichier `spectra/sample_XXXXXX.npz` contient :
+
+| Tableau | Forme | Description |
+|---|---|---|
+| `freq_hz` | `(n_fft,)` | Axe fréquentiel en Hz, bande de base centrée |
+| `psd_db` | `(n_fft,)` | PSD moyennée en dB |
+| `psd_linear` | `(n_fft,)` | PSD linéaire (reconstruite depuis `psd_db`) |
+| `mask` | `(n_fft,)` | Masque binaire : 1 dans un support de porteuse |
+| `intervals_hz` | `(n_carriers, 2)` | Intervalles `[début, fin]` en Hz |
+| `carrier_center_hz` | `(n_carriers,)` | Fréquences centrales |
+| `carrier_start_hz` | `(n_carriers,)` | Débuts des supports |
+| `carrier_end_hz` | `(n_carriers,)` | Fins des supports |
+| `carrier_symbol_rate_hz` | `(n_carriers,)` | Rythmes symboles |
+| `carrier_rolloff` | `(n_carriers,)` | Rolloffs SRRC |
+| `carrier_snr_db` | `(n_carriers,)` | SNR intégrés |
+| `n_avg`, `ripple_*`, `transponder_*` | scalaires | Paramètres de la vue |
+
+Le fichier `metadata.jsonl` reprend ces informations en JSON, une ligne par
+vue, avec le chemin du fichier `.npz`. Le fichier `config.json` contient la
+configuration complète de la génération.
+
+Exemple de lecture :
+
+```python
+import numpy as np
+
+with np.load("data/simulated/spectra/sample_000000.npz") as data:
+    freq = data["freq_hz"]          # Hz, de -40 à +40 MHz
+    psd_db = data["psd_db"]         # PSD moyennée
+    mask = data["mask"]             # cible U-Net
+    intervals = data["intervals_hz"]  # vérité terrain
+```
+
+Utilisation directe comme module :
+
+```python
+import numpy as np
+from simulate_transponder import SimConfig, generate_sample
+
+cfg = SimConfig()
+sample = generate_sample(cfg, np.random.default_rng(0), sample_id=0)
+
+print(sample.psd_db.shape)       # (8192,)
+print(sample.intervals_hz[:3])   # 3 premiers intervalles [début, fin] en Hz
+```
+
+## Tests
+
+```bash
+python3 -m pytest -q
+```
+
+Les tests vérifient notamment :
+
+- le support et la normalisation du gabarit SRRC ;
+- l'absence de chevauchement des porteuses ;
+- le respect de la bande du transpondeur ;
+- la cohérence entre `mask` et `intervals_hz` ;
+- la reproductibilité à graine fixée ;
+- l'écriture des fichiers de dataset ;
+- la génération des vues PNG d'ensemble et individuelles ;
+- la forme de sortie du U-Net, la loss et le découpage train/val/test ;
+- un entraînement complet court sur CPU avec écriture des prédictions ;
+- l'appariement IoU des intervalles et une évaluation complète sur des
+  spectres neufs.
+
+## Points d'attention physiques
+
+### Plage des rythmes symboles
+
+La plage demandée est de **100 kbaud à 40 Mbaud**. Une porteuse à 40 Mbaud
+occupe `Rs * (1 + rolloff)`, soit 42 à 56 MHz selon le rolloff. Elle ne peut
+donc coexister qu'avec des porteuses très étroites dans un transpondeur de
+72 MHz.
+
+Le générateur respecte la borne de 40 Mbaud et ajuste les largeurs au budget
+fréquentiel. La majorité des vues ont des débits plus faibles, puisque 10 à
+50 porteuses se partagent la bande ; les débits élevés apparaissent surtout
+lorsque le nombre de porteuses est faible.
+
+### Nombre de porteuses et rythme minimal
+
+Avec 50 porteuses à 100 kbaud et un rolloff de 0,05, l'occupation minimale est
+d'environ 5,25 MHz, ce qui reste compatible avec les 72 MHz. Le générateur
+vérifie donc toujours la faisabilité géométrique.
+
+### Axe des fréquences
+
+Les intervalles sont donnés en bande de base, autour de 0 Hz. Pour obtenir une
+fréquence RF absolue, ajouter la fréquence centrale du transpondeur à
+`freq_hz` et aux bornes des intervalles.
+# RF_ML_detection

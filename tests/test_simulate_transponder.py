@@ -1,0 +1,136 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from simulate_transponder import (
+    SimConfig,
+    build_signal_psd,
+    generate_dataset,
+    generate_sample,
+    srrc_power_shape,
+)
+
+
+def small_config(**overrides: object) -> SimConfig:
+    base = dict(
+        n_fft=4096,
+        n_carriers_min=10,
+        n_carriers_max=12,
+        avg_min=16,
+        avg_max=64,
+        occupancy_min=0.65,
+        occupancy_max=0.85,
+    )
+    base.update(overrides)
+    return SimConfig(**base)  # type: ignore[arg-type]
+
+
+def test_srrc_shape_support_and_normalization() -> None:
+    symbol_rate = 1.0e6
+    beta = 0.2
+    freq = np.linspace(-1.0e6, 1.0e6, 200_001)
+    shape = srrc_power_shape(freq, symbol_rate, beta)
+
+    support = np.abs(freq) <= 0.5 * (1.0 + beta) * symbol_rate
+    assert np.all(shape[~support] == 0.0)
+    assert np.isclose(shape[np.argmin(np.abs(freq))], 1.0)
+    # Moyenne de |H(f)|^2 sur le support (1 + beta) * Rs : 1 / (1 + beta).
+    assert shape[support].mean() == pytest.approx(1.0 / (1.0 + beta), rel=1e-4)
+
+
+def test_generate_sample_geometry_and_labels() -> None:
+    cfg = small_config()
+    sample = generate_sample(cfg, np.random.default_rng(123), sample_id=4)
+
+    assert sample.freq_hz.shape == (cfg.n_fft,)
+    assert sample.psd_db.shape == (cfg.n_fft,)
+    assert sample.mask.shape == (cfg.n_fft,)
+    assert np.all(np.isfinite(sample.psd_db))
+    assert sample.n_avg in {16, 32, 64, 128, 256}
+    assert cfg.n_carriers_min <= len(sample.carriers) <= cfg.n_carriers_max
+
+    starts = np.asarray([c.start_hz for c in sample.carriers])
+    ends = np.asarray([c.end_hz for c in sample.carriers])
+    assert np.all(starts[1:] >= ends[:-1] - 1e-6)
+    assert starts[0] >= cfg.transponder_start_hz - 1e-6
+    assert ends[-1] <= cfg.transponder_end_hz + 1e-6
+
+    for carrier in sample.carriers:
+        assert carrier.symbol_rate_hz >= cfg.symbol_rate_min_hz - 1e-3
+        assert carrier.symbol_rate_hz <= cfg.symbol_rate_max_hz + 1e-3
+        assert carrier.rolloff in cfg.rolloffs
+        assert cfg.snr_db_min <= carrier.snr_db <= cfg.snr_db_max
+        assert carrier.end_hz > carrier.start_hz
+
+    # Un minimum de deux bins entre deux supports doit laisser des zéros
+    # exploitables entre deux porteuses dans le masque.
+    for left, right in zip(sample.carriers, sample.carriers[1:]):
+        gap = right.start_hz - left.end_hz
+        assert gap >= cfg.min_gap_bins * cfg.bin_hz - 1e-6
+
+    assert int(sample.mask.sum()) > 0
+    expected_mask = np.zeros(cfg.n_fft, dtype=np.uint8)
+    for carrier in sample.carriers:
+        expected_mask[
+            (sample.freq_hz >= carrier.start_hz)
+            & (sample.freq_hz < carrier.end_hz)
+        ] = 1
+    assert np.array_equal(sample.mask, expected_mask)
+
+    # Chaque porteuse doit former une composante connexe distincte dans le
+    # masque (pas de fusion de deux porteuses accolées).
+    transitions = np.diff(np.concatenate(([0], sample.mask.astype(np.int8), [0])))
+    assert int(np.sum(transitions == 1)) == len(sample.carriers)
+    assert int(np.sum(transitions == -1)) == len(sample.carriers)
+
+
+def test_signal_psd_is_zero_outside_transponder() -> None:
+    cfg = small_config()
+    sample = generate_sample(cfg, np.random.default_rng(3), sample_id=0)
+    signal_psd = build_signal_psd(sample.freq_hz, sample.carriers, cfg)
+
+    outside = (sample.freq_hz < cfg.transponder_start_hz) | (
+        sample.freq_hz > cfg.transponder_end_hz
+    )
+    assert np.all(signal_psd[outside] == 0.0)
+    assert signal_psd.max() > 0.0
+
+
+def test_generation_is_reproducible() -> None:
+    cfg = small_config()
+    a = generate_sample(
+        cfg, np.random.default_rng(np.random.SeedSequence([42, 7])), sample_id=7
+    )
+    b = generate_sample(
+        cfg, np.random.default_rng(np.random.SeedSequence([42, 7])), sample_id=7
+    )
+    assert np.array_equal(a.psd_db, b.psd_db)
+    assert np.array_equal(a.mask, b.mask)
+    assert a.intervals_hz.shape == b.intervals_hz.shape
+    assert np.allclose(a.intervals_hz, b.intervals_hz)
+
+
+def test_generate_dataset_writes_files(tmp_path: Path) -> None:
+    cfg = small_config()
+    generate_dataset(cfg, n_samples=2, seed=5, output_dir=tmp_path, plot_count=1)
+
+    assert (tmp_path / "config.json").exists()
+    assert (tmp_path / "metadata.jsonl").exists()
+    assert (tmp_path / "spectra" / "sample_000000.npz").exists()
+    assert (tmp_path / "spectra" / "sample_000001.npz").exists()
+    assert (tmp_path / "plots" / "sample_000000.png").exists()
+
+    rows = (tmp_path / "metadata.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(rows) == 2
+    meta = json.loads(rows[0])
+    assert meta["n_carriers"] == len(meta["carriers"])
+    assert len(meta["carriers"]) >= cfg.n_carriers_min
+
+    with np.load(tmp_path / "spectra" / "sample_000000.npz") as data:
+        assert data["psd_db"].shape == (cfg.n_fft,)
+        assert data["mask"].shape == (cfg.n_fft,)
+        assert data["intervals_hz"].shape[1] == 2
