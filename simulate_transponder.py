@@ -65,6 +65,11 @@ class SimConfig:
     # Marge maximale (fraction de la BW) entre bord du transpondeur et zone utile.
     edge_margin_fraction: float = 0.01
 
+    # Largeur de la transition douce de l'ondulation de canal aux bords du
+    # transpondeur. Sans elle, le gain saute brutalement de la valeur
+    # d'ondulation à 1 en entrant dans la bande.
+    edge_taper_hz: float = 2.0e6
+
     # Espacement minimal entre deux supports, en bins FFT. Cela garantit que
     # deux porteuses accolées restent séparables dans le masque binaire.
     min_gap_bins: float = 2.0
@@ -113,6 +118,10 @@ class SimConfig:
             raise ValueError("La plage d'occupation doit être dans [0, 1[.")
         if not (0 <= self.edge_margin_fraction < 0.2):
             raise ValueError("edge_margin_fraction doit être dans [0, 0.2[.")
+        if not (0 <= self.edge_taper_hz <= 0.5 * self.transponder_bw_hz):
+            raise ValueError(
+                "edge_taper_hz doit être dans [0, BW/2]."
+            )
         if self.min_gap_bins < 0:
             raise ValueError("min_gap_bins doit être >= 0.")
         if self.noise_psd <= 0:
@@ -478,6 +487,16 @@ def _channel_gain_linear(
     gain_db = 0.5 * ripple_pp_db * np.cos(
         2.0 * math.pi * ripple_cycles * u + ripple_phase_rad
     )
+    if cfg.edge_taper_hz > 0:
+        # Transition douce vers 0 dB aux deux bords : le gain vaut exactement
+        # 1 en entrant dans la bande, puis rejoint l'ondulation sur
+        # ``edge_taper_hz``.
+        distance = np.minimum(
+            freq_hz[inside] - cfg.transponder_start_hz,
+            cfg.transponder_end_hz - freq_hz[inside],
+        )
+        t = np.clip(distance / cfg.edge_taper_hz, 0.0, 1.0)
+        gain_db *= 0.5 - 0.5 * np.cos(math.pi * t)
     gain[inside] = 10.0 ** (gain_db / 10.0)
     return gain
 
@@ -722,6 +741,15 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--occupancy-max", type=float, default=0.92)
     parser.add_argument("--min-gap-bins", type=float, default=2.0)
     parser.add_argument(
+        "--edge-taper-mhz",
+        type=float,
+        default=2.0,
+        help=(
+            "Largeur de la transition douce de l'ondulation aux bords du "
+            "transpondeur (0 = transition brutale)."
+        ),
+    )
+    parser.add_argument(
         "--plots",
         type=int,
         default=0,
@@ -750,6 +778,7 @@ def main(argv: list[str] | None = None) -> int:
         occupancy_min=args.occupancy_min,
         occupancy_max=args.occupancy_max,
         min_gap_bins=args.min_gap_bins,
+        edge_taper_hz=args.edge_taper_mhz * 1e6,
     )
     try:
         generate_dataset(

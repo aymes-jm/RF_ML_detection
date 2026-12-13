@@ -54,6 +54,8 @@ correspondent aux supports de porteuses de vérité terrain.*
 - `docs/gui_detect.png` : capture de la GUI de détection sur une acquisition.
 - `docs/gui_detect_test5.png` : capture sur l'acquisition réelle `test5.json`,
   après suppression des flancs de filtre.
+- `docs/edge_taper.png` : comparaison de la transition de canal aux bords du
+  transpondeur, avec et sans lissage.
 - `README.md` : ce document.
 
 ## Installation
@@ -761,6 +763,19 @@ transpondeur :
 
 Le gain du canal est appliqué au signal et au bruit dans la bande du
 transpondeur. Le bruit hors transpondeur reste au niveau nominal.
+
+Sans précaution, l'ondulation crée une **marche** au bord du transpondeur :
+le gain vaut 1 à l'extérieur, mais la valeur du cosinus à l'intérieur est
+arbitraire, ce qui donne un saut de plusieurs dB en entrant dans la bande.
+Le gain est donc ramené progressivement à 0 dB sur `edge_taper_hz`
+(2 MHz par défaut, réglable avec `--edge-taper-mhz`) grâce à une transition
+en cosinus surélevé. Le gain et sa pente sont continus aux deux bords.
+
+![Transition douce aux bords du transpondeur](docs/edge_taper.png)
+
+*En haut : transition brutale (`--edge-taper-mhz 0`). En bas : transition
+douce sur 2 MHz. Le saut de plancher mesuré juste à l'entrée de la bande passe
+de plusieurs dB à moins de 0,5 dB.*
 
 ### Placement des porteuses
 

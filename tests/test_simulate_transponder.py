@@ -8,6 +8,7 @@ import pytest
 
 from simulate_transponder import (
     SimConfig,
+    _channel_gain_linear,
     build_signal_psd,
     generate_dataset,
     generate_sample,
@@ -86,6 +87,39 @@ def test_generate_sample_geometry_and_labels() -> None:
     transitions = np.diff(np.concatenate(([0], sample.mask.astype(np.int8), [0])))
     assert int(np.sum(transitions == 1)) == len(sample.carriers)
     assert int(np.sum(transitions == -1)) == len(sample.carriers)
+
+
+def test_channel_gain_is_smooth_at_transponder_edges() -> None:
+    cfg = small_config(
+        ripple_db_max=5.0,
+        ripple_cycles_max=5,
+        edge_taper_hz=2.0e6,
+    )
+    freq = np.linspace(
+        cfg.transponder_start_hz,
+        cfg.transponder_end_hz,
+        20_001,
+    )
+    gain = _channel_gain_linear(
+        freq,
+        cfg,
+        ripple_pp_db=5.0,
+        ripple_cycles=3,
+        ripple_phase_rad=0.7,
+    )
+    # Le gain vaut 1 exactement aux deux bords, puis rejoint l'ondulation.
+    assert gain[0] == pytest.approx(1.0, abs=1e-9)
+    assert gain[-1] == pytest.approx(1.0, abs=1e-9)
+    # À 2 MHz des bords, l'ondulation est pleinement appliquée.
+    inner = (freq > cfg.transponder_start_hz + 2.1e6) & (
+        freq < cfg.transponder_end_hz - 2.1e6
+    )
+    assert np.ptp(10.0 * np.log10(gain[inner])) > 3.0
+    # Pas de saut de gain entre deux bins voisins près du bord.
+    max_step_db = np.max(
+        np.abs(np.diff(10.0 * np.log10(gain)))
+    )
+    assert max_step_db < 0.05
 
 
 def test_zero_carrier_view_is_noise_only() -> None:
