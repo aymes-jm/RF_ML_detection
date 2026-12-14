@@ -49,13 +49,23 @@ from detect_carriers import (  # noqa: E402
     resolve_settings,
 )
 from evaluate_unet import load_model  # noqa: E402
+from noise_floor import (  # noqa: E402
+    load_noise_floor_model,
+    predict_noise_floor,
+)
 from train_unet import resolve_device  # noqa: E402
 
 
 class DetectorApp:
     """Fenêtre principale de détection."""
 
-    def __init__(self, root: tk.Tk, checkpoint: Path) -> None:
+    def __init__(
+        self,
+        root: tk.Tk,
+        checkpoint: Path,
+        noise_floor_checkpoint: Path | None = None,
+    ) -> None:
+        self.noise_floor_checkpoint = noise_floor_checkpoint
         self.root = root
         self.root.title("Détection de porteuses — U-Net 1D")
         self.root.geometry("1400x820")
@@ -74,6 +84,7 @@ class DetectorApp:
         self.psd_db: np.ndarray | None = None
         self.n_avg: int | None = None
         self.payload: dict[str, Any] | None = None
+        self.floor_db: np.ndarray | None = None
         self._busy = False
         self._queue: queue.Queue[tuple[str, tuple[Any, ...]]] = queue.Queue()
 
@@ -288,6 +299,7 @@ class DetectorApp:
         self.psd_db = psd_db
         self.n_avg = n_avg
         self.payload = None
+        self.floor_db = None
         self.export_button.configure(state="disabled")
 
         duration = (
@@ -389,7 +401,25 @@ class DetectorApp:
             transponder_end_hz=0.5 * self.acquisition.bandwidth_hz,
             device=device,
         )
-        return carriers_payload(
+        floor_db: np.ndarray | None = None
+        if (
+            self.noise_floor_checkpoint is not None
+            and self.noise_floor_checkpoint.is_file()
+        ):
+            floor_model, floor_checkpoint = load_noise_floor_model(
+                self.noise_floor_checkpoint, device
+            )
+            floor_db = predict_noise_floor(
+                floor_model,
+                floor_checkpoint,
+                self.freq_hz,
+                self.psd_db,
+                transponder_start_hz=-0.5 * self.acquisition.bandwidth_hz,
+                transponder_end_hz=0.5 * self.acquisition.bandwidth_hz,
+                device=device,
+                use_amp=device.type == "cuda",
+            )["floor_db"]
+        payload = carriers_payload(
             intervals_hz=intervals,
             freq_hz=self.freq_hz,
             psd_db=self.psd_db,
@@ -413,18 +443,37 @@ class DetectorApp:
             n_avg=self.n_avg,
             checkpoint=str(checkpoint),
             f0_hz=self.acquisition.f0_hz,
+            noise_floor_db=floor_db,
         )
+        return payload, floor_db
 
-    def _on_detected(self, payload: dict[str, Any]) -> None:
+    def _on_detected(
+        self,
+        result: tuple[dict[str, Any], np.ndarray | None],
+    ) -> None:
+        payload, floor_db = result
         self.payload = payload
+        self.floor_db = floor_db
         self.export_button.configure(state="normal")
         self._fill_table()
         self._draw_spectrum()
+        floor_text = ""
+        if floor_db is not None:
+            if self.acquisition is not None:
+                half_bw = 0.5 * self.acquisition.bandwidth_hz
+                in_band = (self.freq_hz >= -half_bw) & (
+                    self.freq_hz <= half_bw
+                )
+            else:
+                in_band = np.ones_like(floor_db, dtype=bool)
+            values = floor_db[in_band] if np.any(in_band) else floor_db
+            floor_text = f", plancher médian {np.median(values):+.2f} dB"
         self.update_status(
             f"{payload['n_carriers']} porteuse(s) détectée(s) — "
             f"seuil {payload['detection']['threshold']:.2f}, "
             f"min {payload['detection']['min_interval_bins']} bins, "
-            f"trous {payload['detection']['max_hole_bins']}."
+            f"trous {payload['detection']['max_hole_bins']}"
+            f"{floor_text}."
         )
 
     # ------------------------------------------------------------------
@@ -455,8 +504,21 @@ class DetectorApp:
             return
 
         frequency_mhz = self._frequency_mhz()
-        axes.plot(frequency_mhz, self.psd_db, color="#1f77b4", linewidth=0.7)
-        axes.set_xlabel("Fréquence RF (MHz)" if self.acquisition and self.acquisition.f0_hz else "Fréquence (MHz)")
+        axes.plot(frequency_mhz, self.psd_db, color="#1f77b4", linewidth=0.7, label="PSD")
+        if self.floor_db is not None:
+            axes.plot(
+                frequency_mhz,
+                self.floor_db,
+                color="#d62728",
+                linewidth=1.4,
+                label="Plancher estimé",
+            )
+            axes.legend(loc="upper right", fontsize=8)
+        axes.set_xlabel(
+            "Fréquence RF (MHz)"
+            if self.acquisition and self.acquisition.f0_hz
+            else "Fréquence (MHz)"
+        )
         axes.set_ylabel("PSD moyennée (dB)")
         axes.grid(True, alpha=0.25)
 
@@ -654,13 +716,26 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help="Descripteur acquisition.json à ouvrir au démarrage.",
     )
+    parser.add_argument(
+        "--noise-floor-checkpoint",
+        type=Path,
+        default=None,
+        help=(
+            "Checkpoint de l'estimateur de plancher de bruit ; s'il est "
+            "fourni, le plancher estimé est tracé et utilisé dans l'export."
+        ),
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_arg_parser().parse_args(argv)
     root = tk.Tk()
-    app = DetectorApp(root, args.checkpoint)
+    app = DetectorApp(
+        root,
+        args.checkpoint,
+        noise_floor_checkpoint=args.noise_floor_checkpoint,
+    )
     if args.acquisition is not None:
         root.after(100, lambda: app._open_path(args.acquisition))
     root.mainloop()

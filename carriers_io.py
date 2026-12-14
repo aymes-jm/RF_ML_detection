@@ -84,12 +84,17 @@ def carriers_payload(
     sample_rate_hz: float | None = None,
     checkpoint: str | None = None,
     f0_hz: float = 0.0,
+    noise_floor_db: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Construit le contenu sérialisable de ``carriers.json``.
 
     ``intervals_hz`` sont les intervalles détectés par le U-Net. Les
     statistiques par porteuse sont recalculées sur la PSD fournie, comme le
     fait ``detect.py`` après sa détection CFAR.
+
+    Si ``noise_floor_db`` (plancher par bin, par exemple issu de l'estimateur
+    neuronal) est fourni, il remplace l'estimation par médiane des bins non
+    porteuses et les SNR par porteuse sont calculés avec le plancher local.
     """
 
     freq_hz = np.asarray(freq_hz, dtype=np.float64)
@@ -112,20 +117,38 @@ def carriers_payload(
         for start_hz, end_hz in intervals:
             predicted_mask |= (freq_hz >= start_hz) & (freq_hz < end_hz)
 
-    linear = np.power(10.0, psd_db / 10.0)
-    noise_linear = _noise_floor_linear(
-        psd_db,
-        freq_hz,
-        transponder_start_hz,
-        transponder_end_hz,
-        predicted_mask,
-    )
-    noise_linear = max(noise_linear, 1e-30)
-    noise_psd_db = float(10.0 * math.log10(noise_linear))
-
     in_band = (freq_hz >= transponder_start_hz) & (
         freq_hz <= transponder_end_hz
     )
+    linear = np.power(10.0, psd_db / 10.0)
+    floor_curve_db: np.ndarray | None = None
+    floor_curve_linear: np.ndarray | None = None
+    if noise_floor_db is not None:
+        floor_curve_db = np.asarray(noise_floor_db, dtype=np.float64)
+        if floor_curve_db.shape != freq_hz.shape:
+            raise ValueError(
+                "noise_floor_db doit avoir la même longueur que freq_hz."
+            )
+        floor_curve_db = np.clip(floor_curve_db, -300.0, 300.0)
+        floor_curve_linear = np.power(10.0, floor_curve_db / 10.0)
+        in_band_floor = (
+            floor_curve_db[in_band] if np.any(in_band) else floor_curve_db
+        )
+        noise_psd_db = (
+            float(np.median(in_band_floor)) if in_band_floor.size else 0.0
+        )
+        noise_linear = max(10.0 ** (noise_psd_db / 10.0), 1e-30)
+    else:
+        noise_linear = _noise_floor_linear(
+            psd_db,
+            freq_hz,
+            transponder_start_hz,
+            transponder_end_hz,
+            predicted_mask,
+        )
+        noise_linear = max(noise_linear, 1e-30)
+        noise_psd_db = float(10.0 * math.log10(noise_linear))
+
     carriers: list[dict[str, Any]] = []
     for start_hz, end_hz in intervals:
         bins = (freq_hz >= start_hz) & (freq_hz < end_hz)
@@ -133,7 +156,14 @@ def carriers_payload(
             continue
         n_bins = int(bins.sum())
         signal_power = float(np.sum(linear[bins]))
-        noise_power = float(noise_linear * n_bins)
+        if floor_curve_linear is not None:
+            noise_power = max(float(np.sum(floor_curve_linear[bins])), 1e-30)
+            carrier_noise_db = float(
+                10.0 * math.log10(max(noise_power / n_bins, 1e-30))
+            )
+        else:
+            noise_power = max(float(noise_linear * n_bins), 1e-30)
+            carrier_noise_db = noise_psd_db
         excess = max(signal_power - noise_power, 1e-30)
         snr_db = float(10.0 * math.log10(excess / noise_power))
         peak_psd_db = float(np.max(psd_db[bins]))
@@ -146,8 +176,8 @@ def carriers_payload(
             "occupied_band_hz": [float(start_hz), float(end_hz)],
             "snr_db": snr_db,
             "peak_psd_db": peak_psd_db,
-            "noise_psd_db": noise_psd_db,
-            "cfar_margin_db": float(peak_psd_db - noise_psd_db),
+            "noise_psd_db": carrier_noise_db,
+            "cfar_margin_db": float(peak_psd_db - carrier_noise_db),
             "support_bins": n_bins,
             "frequency_resolution_hz": bin_hz,
             "bandwidth_resolution_limited": bool(
@@ -179,7 +209,14 @@ def carriers_payload(
     noise_freq = freq_hz[in_band]
     step = max(1, int(np.ceil(noise_freq.size / 2048.0))) if noise_freq.size else 1
     noise_frequency = [float(value) for value in noise_freq[::step]]
-    noise_levels = [noise_psd_db for _ in noise_frequency]
+    if floor_curve_db is not None:
+        noise_levels = [
+            float(value) for value in floor_curve_db[in_band][::step]
+        ]
+        noise_floor_method = "réseau de neurones 1D (plancher par bin)"
+    else:
+        noise_levels = [noise_psd_db for _ in noise_frequency]
+        noise_floor_method = "médiane des bins non porteuses dans le transpondeur"
     return {
         "detector": DETECTOR_NAME,
         "version": DETECTOR_VERSION,
@@ -226,7 +263,7 @@ def carriers_payload(
             "margin_method": "peak_psd_db - noise_psd_db",
         },
         "noise_floor": {
-            "method": "médiane des bins non porteuses dans le transpondeur",
+            "method": noise_floor_method,
             "level_db": noise_levels,
             "frequency_hz": noise_frequency,
             "n_points": len(noise_frequency),
@@ -273,6 +310,7 @@ def write_carriers_for_view(
     sample_rate_hz: float | None = None,
     checkpoint: str | None = None,
     f0_hz: float = 0.0,
+    noise_floor_db: np.ndarray | None = None,
 ) -> Path:
     """Écrit ``<output_dir>/sample_XXXXXX/carriers.json`` pour une vue."""
 
@@ -292,6 +330,7 @@ def write_carriers_for_view(
         sample_rate_hz=sample_rate_hz,
         checkpoint=checkpoint,
         f0_hz=f0_hz,
+        noise_floor_db=noise_floor_db,
     )
     path = Path(output_dir) / f"sample_{sample_id:06d}" / "carriers.json"
     return write_carriers_json(payload, path)

@@ -33,6 +33,13 @@ correspondent aux supports de porteuses de vérité terrain.*
   spectre et des porteuses détectées.
 - `carriers_io.py` : construction du `carriers.json` compatible avec le projet
   `RF_transpondeur_characterization_with_DVB_analysis`.
+- `noise_floor.py` : estimateur annexe du plancher de bruit (réseau 1D,
+  cibles, loss, métriques, inférence).
+- `train_noise_floor.py` : entraînement de l'estimateur de plancher de bruit.
+- `estimate_noise_floor.py` : estimation du plancher sur un spectre `.npz` ou
+  une acquisition IQ, avec export JSON et figure.
+- `tests/test_noise_floor.py` : tests de l'estimateur, de son entraînement et
+  de son intégration à `carriers.json`.
 - `tests/test_simulate_transponder.py` : tests de géométrie, labels, SRRC et
   reproductibilité.
 - `tests/test_plot_spectra.py` : test du rendu PNG.
@@ -56,6 +63,13 @@ correspondent aux supports de porteuses de vérité terrain.*
   après suppression des flancs de filtre.
 - `docs/edge_taper.png` : comparaison de la transition de canal aux bords du
   transpondeur, avec et sans lissage.
+- `docs/noise_floor_example.png` : plancher de bruit vrai et estimé sur une vue
+  simulée.
+- `docs/noise_floor_training_curves.png` : courbes d'entraînement de
+  l'estimateur de plancher.
+- `docs/noise_floor_test5.png` : plancher estimé sur l'acquisition réelle
+  `test5.json`.
+- `docs/gui_detect_noise_floor.png` : GUI avec plancher de bruit par bin.
 - `README.md` : ce document.
 
 ## Installation
@@ -714,6 +728,148 @@ les deux artefacts de bord du filtre passe-bande :
 Comparaison avec la détection CFAR du projet voisin (60 porteuses) :
 **58 porteuses appariées, 2 manquées, 2 fausses alarmes**. Le seuil et la
 largeur minimale restent ajustables dans la GUI pour affiner ce compromis.
+
+## Estimateur annexe du plancher de bruit
+
+Le plancher de bruit d'un transpondeur n'est pas constant : le gain du canal
+et l'ondulation lente le font varier de plusieurs dB sur la bande. L'estimateur
+scalaire historique (`médiane des bins non porteuses`) est de plus biaisé
+lorsque les porteuses occupent une grande partie du spectre, et l'ancien mode
+d'histogramme échoue sur les vues denses.
+
+`noise_floor.py` fournit donc un **réseau de neurones annexe** qui estime le
+plancher **bin par bin**. Il ne remplace pas le U-Net de détection : il sert à
+obtenir un plancher local, puis des SNR par porteuse plus justes.
+
+### Principe et cible
+
+Dans les spectres simulés :
+
+```text
+PSD(f) = [signal(f) + bruit(f)] × gain_canal(f)
+plancher attendu(f) = N0 × gain_canal(f)
+```
+
+Le plancher est lisse en fréquence, même masqué par les porteuses : le réseau
+apprend à le reconstruire à partir des bins de bruit visibles et de la forme
+du canal. Pour rester indépendant du niveau absolu de la PSD (acquisition
+réelle à échelle arbitraire), l'entrée et la cible sont exprimées relativement
+au **5ᵉ percentile** de la PSD dans la bande du transpondeur :
+
+```text
+entrée(f) = PSD(f) − P5        cible(f) = plancher(f) − P5
+```
+
+À l'inférence, on rajoute `P5` pour retrouver un plancher dans l'échelle de la
+PSD d'entrée.
+
+### Réseau et loss
+
+- encodeur-décodeur 1D **sans connexions de saut** : le réseau ne peut pas
+  recopier les porteuses bin par bin et produit une courbe lisse ;
+- `base_channels=24`, `depth=5`, goulot à convolutions dilatées (1, 2, 4, 8)
+  pour un champ réceptif global, GroupNorm, 12,1 M paramètres ;
+- perte Huber pondérée : pleine dans la bande, réduite hors bande et sur les
+  bins de porteuses, plus une pénalité de courbure et une contrainte sur le
+  niveau moyen dans la bande.
+
+### Entraînement
+
+```bash
+.venv/bin/python train_noise_floor.py \
+    --data-dir data/simulated_2000 \
+    --extra-data-dir data/simulated_low_500 \
+    --extra-data-dir data/simulated_wide_1000 \
+    --extra-data-dir data/simulated_wide_smooth_1000 \
+    --output-dir runs/noise_floor_4500 \
+    --epochs 100 --batch-size 16
+```
+
+Le run utilise 4 500 vues (3 600 / 450 / 450). Les datasets antérieurs à
+`edge_taper_hz` sont relus avec une transition abrupte (0 Hz), comme lors de
+leur génération.
+
+### Résultats
+
+Sur le jeu de test interne (450 vues, erreur en dB) :
+
+| Métrique | Valeur |
+| --- | --- |
+| MAE dans la bande | **0,100 dB** |
+| RMSE dans la bande | 0,156 dB |
+| Biais | +0,003 dB |
+| MAE sur les bins de bruit | 0,058 dB |
+| MAE sur les bins de porteuses | 0,117 dB |
+| MAE du plancher global | **0,036 dB** |
+
+Évaluation sur des vues simulées externes (100 vues chacune) :
+
+| Jeu | MAE bande | MAE globale | Médiane scalaire (MAE courbe / globale) |
+| --- | --- | --- | --- |
+| Bords lissés (`taper_100`) | 0,100 dB | 0,038 dB | 0,63 / 0,23 dB |
+| Spectres complets (`full_100`) | 0,082 dB | 0,031 dB | 0,76 / 0,32 dB |
+| Peu de porteuses (`low_100`) | 0,117 dB | 0,042 dB | 0,66 / 0,27 dB |
+
+L'estimateur neuronal divise donc l'erreur de plancher par 5 à 8 par rapport
+à la médiane scalaire.
+
+Sur l'acquisition réelle `test5.json` (2,5 s, PSD Welch moyennée sur 256
+segments), le plancher médian estimé est **−0,51 dB** :
+
+![Plancher de bruit estimé sur test5](docs/noise_floor_test5.png)
+
+### Utilisation
+
+```bash
+# Spectre simulé ou PSD déjà calculée
+.venv/bin/python estimate_noise_floor.py \
+    --checkpoint runs/noise_floor_4500/best.pt \
+    --spectrum data/simulated_wide_smooth_1000/spectra/sample_000000.npz \
+    --output noise_floor.json --plot noise_floor.png
+
+# Acquisition IQ décrite par acquisition.json
+.venv/bin/python estimate_noise_floor.py \
+    --checkpoint runs/noise_floor_4500/best.pt \
+    --acquisition /chemin/vers/acquisition.json \
+    --output noise_floor.json --plot noise_floor.png
+```
+
+Le JSON produit contient la courbe `noise_floor.level_db` alignée sur
+`frequency_hz`, ainsi que `global_floor_db` (médiane dans la bande),
+`mean_floor_db`, `min_floor_db`, `max_floor_db` et la référence
+`reference_db`.
+
+### Intégration à `carriers.json` et à la GUI
+
+`detect_carriers.py` accepte `--noise-floor-checkpoint` : le plancher par bin
+remplace alors la médiane scalaire, `noise_floor.level_db` n'est plus constant
+et le SNR de chaque porteuse est calculé avec le plancher local sous son
+support.
+
+```bash
+.venv/bin/python detect_carriers.py \
+    --checkpoint runs/unet_3500/best.pt \
+    --acquisition /chemin/vers/acquisition.json \
+    --noise-floor-checkpoint runs/noise_floor_4500/best.pt \
+    --output carriers.json
+```
+
+La GUI accepte le même argument ; le plancher est tracé en rouge sur le
+spectre et utilisé dans l'export :
+
+```bash
+.venv/bin/python gui_detect.py \
+    --checkpoint runs/unet_3500/best.pt \
+    --noise-floor-checkpoint runs/noise_floor_4500/best.pt
+```
+
+![GUI avec plancher de bruit par bin](docs/gui_detect_noise_floor.png)
+
+> **Limite** : l'estimateur est entraîné sur des canaux simulés (ondulation
+> sinusoïdale, transition de bord). Sur une acquisition réelle, il fournit une
+> courbe plausible et robuste, mais le plancher absolu dépend du calibrage et
+> du traitement Welch ; les SNR locaux restent à interpréter avec la marge
+> `cfar_margin_db`.
 
 ## Détection d'un spectre unique et `carriers.json`
 

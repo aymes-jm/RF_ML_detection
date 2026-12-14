@@ -39,6 +39,7 @@ from acquisition_io import (
 )
 from carriers_io import carriers_payload, write_carriers_json
 from evaluate_unet import load_model
+from noise_floor import load_noise_floor_model, predict_noise_floor
 from train_unet import _autocast, resolve_device
 from unet1d import mask_to_intervals
 
@@ -141,6 +142,7 @@ def detect_psd(
     duration_s: float | None = None,
     n_avg: int | None = None,
     f0_hz: float = 0.0,
+    noise_floor_checkpoint: Path | None = None,
 ) -> dict:
     """Détecte les porteuses sur une PSD déjà calculée."""
 
@@ -164,6 +166,21 @@ def detect_psd(
         transponder_end_hz=transponder_end_hz,
         device=device,
     )
+    noise_floor_db = None
+    if noise_floor_checkpoint is not None:
+        floor_model, floor_checkpoint = load_noise_floor_model(
+            noise_floor_checkpoint, device
+        )
+        noise_floor_db = predict_noise_floor(
+            floor_model,
+            floor_checkpoint,
+            freq_hz,
+            psd_db,
+            transponder_start_hz=transponder_start_hz,
+            transponder_end_hz=transponder_end_hz,
+            device=device,
+            use_amp=device.type == "cuda",
+        )["floor_db"]
     return carriers_payload(
         intervals_hz=intervals,
         freq_hz=freq_hz,
@@ -185,6 +202,7 @@ def detect_psd(
         n_avg=n_avg,
         checkpoint=str(checkpoint_path),
         f0_hz=f0_hz,
+        noise_floor_db=noise_floor_db,
     )
 
 
@@ -197,6 +215,7 @@ def detect_spectrum(
     max_hole_bins: int | None = None,
     device_name: str = "auto",
     f0_hz: float = 0.0,
+    noise_floor_checkpoint: Path | None = None,
 ) -> dict:
     """Détecte les porteuses d'un fichier ``.npz`` de spectre."""
 
@@ -228,6 +247,7 @@ def detect_spectrum(
         spectrum_file=str(spectrum_path),
         n_avg=n_avg,
         f0_hz=f0_hz,
+        noise_floor_checkpoint=noise_floor_checkpoint,
     )
 
 
@@ -241,6 +261,7 @@ def detect_acquisition(
     device_name: str = "auto",
     nperseg: int = 8192,
     max_segments: int = 256,
+    noise_floor_checkpoint: Path | None = None,
 ) -> dict:
     """Détecte les porteuses d'une acquisition IQ décrite par JSON."""
 
@@ -279,6 +300,7 @@ def detect_acquisition(
         duration_s=duration_s,
         n_avg=n_avg,
         f0_hz=acquisition.f0_hz,
+        noise_floor_checkpoint=noise_floor_checkpoint,
     )
 
 
@@ -327,6 +349,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Nombre maximal de segments moyennés.",
     )
     parser.add_argument("--f0-hz", type=float, default=0.0)
+    parser.add_argument(
+        "--noise-floor-checkpoint",
+        type=Path,
+        default=None,
+        help=(
+            "Checkpoint de l'estimateur de plancher de bruit ; s'il est "
+            "fourni, carriers.json utilise son plancher par bin."
+        ),
+    )
     parser.add_argument("--device", default="auto", help="auto, cpu ou cuda")
     return parser
 
@@ -344,6 +375,7 @@ def main(argv: list[str] | None = None) -> int:
             max_hole_bins=args.max_hole_bins,
             device_name=args.device,
             f0_hz=args.f0_hz,
+            noise_floor_checkpoint=args.noise_floor_checkpoint,
         )
     else:
         acquisition = load_acquisition(args.acquisition)
@@ -356,6 +388,7 @@ def main(argv: list[str] | None = None) -> int:
             device_name=args.device,
             nperseg=args.nperseg,
             max_segments=args.max_segments,
+            noise_floor_checkpoint=args.noise_floor_checkpoint,
         )
 
     write_carriers_json(payload, args.output)
