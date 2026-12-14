@@ -822,6 +822,48 @@ segments), le plancher médian estimé est **−0,51 dB** :
 
 ![Plancher de bruit estimé sur test5](docs/noise_floor_test5.png)
 
+### Affinage sur 1 000 nouveaux cas
+
+Un dataset supplémentaire de 1 000 vues a été généré avec les mêmes
+paramètres que `simulated_wide_smooth_1000` (0 à 50 porteuses, 100 kbaud à
+60 Mbaud, bords lissés sur 2 MHz) mais une graine différente, puis le modèle
+`runs/noise_floor_4500` a été affiné dessus :
+
+```bash
+.venv/bin/python simulate_transponder.py \
+    --n-samples 1000 \
+    --output-dir data/simulated_wide_smooth_extra_1000 \
+    --seed 4001 \
+    --n-carriers-min 0 --n-carriers-max 50 \
+    --symbol-rate-min-kbaud 100 --symbol-rate-max-mbaud 60
+
+.venv/bin/python train_noise_floor.py \
+    --data-dir data/simulated_wide_smooth_extra_1000 \
+    --output-dir runs/noise_floor_4500_ft1000 \
+    --init-checkpoint runs/noise_floor_4500/best.pt \
+    --epochs 60 --batch-size 16 --lr 2e-4 --patience 12
+```
+
+Le dataset contient 20 vues sans porteuse et 25 210 porteuses au total
+(médiane 26 par vue). L'affinage utilise 800 vues d'entraînement, 100 de
+validation et 100 de test.
+
+Comparaison avec le modèle de base, sur 100 vues par jeu :
+
+| Jeu | Base : MAE / globale | Affiné : MAE / globale |
+| --- | --- | --- |
+| Nouveau test (vues 4001) | 0,0996 / 0,0354 dB | 0,1008 / **0,0321 dB** |
+| Bords lissés (`taper_100`) | **0,1001** / **0,0383 dB** | 0,1033 / 0,0386 dB |
+| Spectres complets (`full_100`) | **0,0818** / **0,0307 dB** | 0,0893 / 0,0321 dB |
+| Peu de porteuses (`low_100`) | **0,1170** / **0,0422 dB** | 0,1266 / 0,0425 dB |
+
+L'affinage apporte un léger gain sur le **plancher global** des nouvelles
+vues (−9 %), mais dégrade le MAE par bin et les jeux externes : le modèle
+`runs/noise_floor_4500/best.pt` reste donc la référence par défaut. Le
+checkpoint affiné est conservé dans `runs/noise_floor_4500_ft1000/` et
+l'option `--init-checkpoint` permet de reproduire ou de poursuivre
+l'entraînement.
+
 ### Utilisation
 
 ```bash

@@ -414,6 +414,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path("runs/noise_floor"),
     )
+    parser.add_argument(
+        "--init-checkpoint",
+        type=Path,
+        default=None,
+        help=(
+            "Checkpoint de départ pour un affinage : poids, normalisation et "
+            "tête de sortie sont rechargés, puis l'entraînement continue."
+        ),
+    )
     parser.add_argument("--epochs", type=int, default=80)
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--lr", type=float, default=1e-3)
@@ -502,7 +511,24 @@ def main(argv: list[str] | None = None) -> int:
         test_fraction=args.test_fraction,
         seed=args.seed,
     )
-    norm_mean, norm_std = compute_input_normalization(data, train_indices)
+    init_checkpoint: dict[str, Any] | None = None
+    if args.init_checkpoint is not None:
+        init_path = Path(args.init_checkpoint)
+        if not init_path.is_file():
+            raise SystemExit(f"Checkpoint initial introuvable : {init_path}")
+        init_checkpoint = torch.load(
+            init_path,
+            map_location=device,
+            weights_only=False,
+        )
+        norm_mean = float(init_checkpoint["norm_mean"])
+        norm_std = float(init_checkpoint["norm_std"])
+        if norm_std < 1e-8:
+            norm_std = 1.0
+    else:
+        norm_mean, norm_std = compute_input_normalization(
+            data, train_indices
+        )
 
     output_dir = args.output_dir
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -539,20 +565,29 @@ def main(argv: list[str] | None = None) -> int:
         "dropout": args.dropout,
     }
     model = NoiseFloorNet1D(**model_kwargs).to(device)
+    if init_checkpoint is not None:
+        saved_kwargs = init_checkpoint.get("model_kwargs", {})
+        if saved_kwargs != model_kwargs:
+            raise SystemExit(
+                "Architecture incompatible avec --init-checkpoint : "
+                f"{saved_kwargs} != {model_kwargs}."
+            )
+        model.load_state_dict(init_checkpoint["model_state"])
     n_parameters = sum(
         parameter.numel()
         for parameter in model.parameters()
         if parameter.requires_grad
     )
 
-    # Initialise la sortie au niveau moyen observé : accélère le début de
-    # l'apprentissage, surtout avec un Huber de faible largeur.
-    target_mean = float(
-        data.target_rel[np.asarray(train_indices, dtype=np.int64)]
-        .mean()
-    )
-    with torch.no_grad():
-        model.head.bias.fill_(target_mean)
+    if init_checkpoint is None:
+        # Initialise la sortie au niveau moyen observé : accélère le début de
+        # l'apprentissage, surtout avec un Huber de faible largeur.
+        target_mean = float(
+            data.target_rel[np.asarray(train_indices, dtype=np.int64)]
+            .mean()
+        )
+        with torch.no_grad():
+            model.head.bias.fill_(target_mean)
 
     criterion = NoiseFloorLoss(
         carrier_weight=args.carrier_weight,
@@ -583,6 +618,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Normalisation : mean={norm_mean:.4f}, std={norm_std:.4f}")
     print(f"Référence     : percentile {REFERENCE_PERCENTILE:.1f}")
     print(f"Paramètres    : {n_parameters:,}")
+    if init_checkpoint is not None:
+        print(f"Affinage depuis: {args.init_checkpoint}")
     print(f"AMP           : {use_amp}")
 
     training_info = {
@@ -601,6 +638,11 @@ def main(argv: list[str] | None = None) -> int:
         "target": "N0 * gain_canal(f), exprimé relativement au percentile 5",
         "model_parameters": n_parameters,
         "model_kwargs": model_kwargs,
+        "initialized_from": (
+            str(args.init_checkpoint)
+            if args.init_checkpoint is not None
+            else None
+        ),
     }
     (output_dir / "training_config.json").write_text(
         json.dumps(training_info, indent=2, ensure_ascii=False, default=_json_default),

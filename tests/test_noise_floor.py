@@ -286,6 +286,65 @@ def test_noise_floor_training_estimation_and_carriers_integration(
     assert "réseau" in detect_payload["noise_floor"]["method"]
 
 
+def test_noise_floor_fine_tuning_from_checkpoint(
+    tiny_dataset: Path,
+    tmp_path: Path,
+) -> None:
+    base_run = tmp_path / "base_run"
+    base_args = [
+        "--data-dir",
+        str(tiny_dataset),
+        "--output-dir",
+        str(base_run),
+        "--epochs",
+        "1",
+        "--batch-size",
+        "2",
+        "--base-channels",
+        "4",
+        "--depth",
+        "3",
+        "--val-fraction",
+        "0.25",
+        "--test-fraction",
+        "0.25",
+        "--prediction-plots",
+        "0",
+        "--device",
+        "cpu",
+        "--no-amp",
+    ]
+    assert train_noise_floor_main(base_args) == 0
+    base_checkpoint = torch.load(
+        base_run / "best.pt",
+        map_location="cpu",
+        weights_only=False,
+    )
+
+    fine_run = tmp_path / "fine_run"
+    fine_args = list(base_args)
+    fine_args[fine_args.index("--output-dir") + 1] = str(fine_run)
+    fine_args.extend(
+        ["--init-checkpoint", str(base_run / "best.pt")]
+    )
+    assert train_noise_floor_main(fine_args) == 0
+
+    fine_checkpoint = torch.load(
+        fine_run / "best.pt",
+        map_location="cpu",
+        weights_only=False,
+    )
+    assert fine_checkpoint["norm_mean"] == pytest.approx(
+        base_checkpoint["norm_mean"]
+    )
+    assert fine_checkpoint["norm_std"] == pytest.approx(
+        base_checkpoint["norm_std"]
+    )
+    assert Path(fine_checkpoint["args"]["init_checkpoint"]) == (
+        base_run / "best.pt"
+    )
+
+
 def test_estimate_noise_floor_on_iq_acquisition(
     tiny_dataset: Path,
     tmp_path: Path,
