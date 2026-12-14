@@ -302,6 +302,7 @@ Options utiles :
 |---|---|---|
 | `--data-dir` | `simulated_spectra` | Dataset principal |
 | `--extra-data-dir` | aucun | Dataset supplémentaire concaténé, répétable (identifiants réindexés) |
+| `--init-checkpoint` | aucun | Checkpoint de départ pour un affinage (poids, normalisation et architecture rechargés) |
 | `--epochs` | `100` | Nombre maximal d'époques |
 | `--batch-size` | `8` | Taille de batch |
 | `--lr` | `1e-3` | Pas d'apprentissage initial |
@@ -920,6 +921,79 @@ assez net pour changer la référence par défaut : `runs/noise_floor_4500` est
 conservé dans la GUI, tandis que `runs/noise_floor_4500_ft2000` peut être
 sélectionné explicitement.
 
+### Affinage sur 1 000 cas à ondulation modulée
+
+Un nouveau lot de 1 000 vues a été généré avec le modèle de plancher incluant
+la **vobulation lente secondaire** qui module l'amplitude de l'ondulation
+(graine 5001, 0–50 porteuses, 100 kbaud–60 Mbaud, bords lissés 2 MHz) :
+
+```bash
+.venv/bin/python simulate_transponder.py \
+    --n-samples 1000 \
+    --output-dir data/simulated_wide_smooth_mod_1000 \
+    --seed 5001 \
+    --n-carriers-min 0 --n-carriers-max 50 \
+    --symbol-rate-min-kbaud 100 --symbol-rate-max-mbaud 60
+```
+
+Le dataset contient 14 vues sans porteuse, 25 642 porteuses au total et
+654 vues dont l'ondulation est effectivement modulée. Les deux réseaux ont
+été affinés depuis leurs checkpoints de référence sur ce lot (800 / 100 / 100) :
+
+```bash
+# Estimateur de plancher
+.venv/bin/python train_noise_floor.py \
+    --data-dir data/simulated_wide_smooth_mod_1000 \
+    --output-dir runs/noise_floor_4500_mod_ft1000 \
+    --init-checkpoint runs/noise_floor_4500/best.pt \
+    --epochs 60 --batch-size 16 --lr 2e-4 --patience 12
+
+# U-Net de détection (nouvelle option --init-checkpoint)
+.venv/bin/python train_unet.py \
+    --data-dir data/simulated_wide_smooth_mod_1000 \
+    --output-dir runs/unet_3500_mod_ft1000 \
+    --init-checkpoint runs/unet_3500/best.pt \
+    --epochs 50 --batch-size 8 --lr 2e-4 --patience 12
+```
+
+#### Estimateur de plancher
+
+Meilleure époque : **14** (early stopping à 26). Comparaison par jeu
+(100 vues, sauf l'ancien test 4 500 qui en compte 450) :
+
+| Jeu | Base 4 500 : MAE / globale | Affiné modulé : MAE / globale |
+| --- | --- | --- |
+| Nouveau test modulé | 0,1443 / **0,0563** dB | **0,1267** / 0,0578 dB |
+| Ancien test 4 500 (450 vues) | **0,1001** / **0,0359** dB | 0,1165 / 0,0441 dB |
+| Bords lissés (`taper_100`) | **0,1001** / **0,0383** dB | 0,1130 / 0,0465 dB |
+| Spectres complets (`full_100`) | **0,0818** / **0,0307** dB | 0,1029 / 0,0377 dB |
+| Peu de porteuses (`low_100`) | **0,1170** / **0,0422** dB | 0,1377 / 0,0509 dB |
+
+L'affinage réduit la MAE dans la bande de 12 % sur les vues modulées
+(0,1443 → 0,1267 dB), au prix d'une dégradation d'environ 15 % sur les vues
+à amplitude constante. Le checkpoint historique reste donc la référence par
+défaut ; `runs/noise_floor_4500_mod_ft1000/best.pt` est à privilégier quand
+les ondulations modulées sont attendues.
+
+#### U-Net de détection
+
+Meilleure époque : **11** (early stopping à 23) ; post-traitement réglé sur la
+validation : seuil 0,90, `min_interval_bins=5`, `max_hole_bins=0`.
+
+| Jeu (100 vues) | Base 3 500 | Affiné modulé |
+| --- | --- | --- |
+| Nouveau test modulé, succès strict | 94 / 100 | **96 / 100** |
+| Porteuses détectées (test modulé) | 2 721 / 2 722 | **2 722 / 2 722** |
+| Fausses alarmes (test modulé) | 28 | **8** |
+| Bords lissés (`taper_100`) | 95 / 100, 22 FA | 95 / 100, **13 FA** |
+| Spectres complets (`full_100`) | 99 / 100, 2 FA | 99 / 100, **1 FA** |
+| Peu de porteuses (`low_100`) | 85 / 100, 54 FA | **87 / 100**, **44 FA** |
+
+L'affinage améliore le nouveau cas modulé (96 % contre 94 %, plus aucune
+porteuse manquée ni fusion, fausses alarmes divisées par 3,5) tout en
+maintenant ou améliorant légèrement les jeux de test historiques. Le
+checkpoint est disponible dans `runs/unet_3500_mod_ft1000/best.pt`.
+
 ### Utilisation
 
 ```bash
@@ -977,10 +1051,11 @@ checkpoint explicite reste possible :
 > du traitement Welch ; les SNR locaux restent à interpréter avec la marge
 > `cfar_margin_db`.
 >
-> Les checkpoints actuels (`runs/unet_*`, `runs/noise_floor_4500`) ont été
-> entraînés avant l'ajout de la modulation lente de l'ondulation. Les nouveaux
-> cas simulés incluent cette modulation ; un réentraînement est nécessaire
-> pour que les réseaux apprennent pleinement ces variations d'amplitude.
+> Les checkpoints historiques (`runs/unet_*`, `runs/noise_floor_4500`) ont été
+> entraînés avant l'ajout de la modulation lente de l'ondulation. Les runs
+> `runs/unet_3500_mod_ft1000` et `runs/noise_floor_4500_mod_ft1000` ont été
+> affinés sur 1 000 cas modulés (voir la section « Affinage sur 1 000 cas à
+> ondulation modulée »).
 
 ## Détection d'un spectre unique et `carriers.json`
 

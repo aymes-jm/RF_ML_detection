@@ -739,6 +739,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--output-dir", type=Path, default=Path("runs/unet"))
+    parser.add_argument(
+        "--init-checkpoint",
+        type=Path,
+        default=None,
+        help=(
+            "Checkpoint de départ pour un affinage : poids, normalisation et "
+            "architecture sont rechargés, puis l'entraînement continue."
+        ),
+    )
     parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--lr", type=float, default=1e-3)
@@ -834,7 +843,22 @@ def main(argv: list[str] | None = None) -> int:
         test_fraction=args.test_fraction,
         seed=args.seed,
     )
-    norm_mean, norm_std = compute_normalization(data, train_indices)
+    init_checkpoint: dict[str, Any] | None = None
+    if args.init_checkpoint is not None:
+        init_path = Path(args.init_checkpoint)
+        if not init_path.is_file():
+            raise SystemExit(f"Checkpoint initial introuvable : {init_path}")
+        init_checkpoint = torch.load(
+            init_path,
+            map_location=device,
+            weights_only=False,
+        )
+        norm_mean = float(init_checkpoint["norm_mean"])
+        norm_std = float(init_checkpoint["norm_std"])
+        if norm_std < 1e-8:
+            norm_std = 1.0
+    else:
+        norm_mean, norm_std = compute_normalization(data, train_indices)
     pos_weight = None
     if not args.no_pos_weight:
         train_targets = data.y[train_indices]
@@ -857,6 +881,8 @@ def main(argv: list[str] | None = None) -> int:
         f"val={len(val_indices)}, test={len(test_indices)}"
     )
     print(f"Normalisation : mean={norm_mean:.4f}, std={norm_std:.4f}")
+    if init_checkpoint is not None:
+        print(f"Affinage depuis: {args.init_checkpoint}")
     print(f"pos_weight    : {pos_weight}")
     print(f"AMP           : {use_amp}")
     if len(data.sample_ids) < 200:
@@ -902,6 +928,14 @@ def main(argv: list[str] | None = None) -> int:
         "dropout": args.dropout,
     }
     model = UNet1D(**model_kwargs).to(device)
+    if init_checkpoint is not None:
+        saved_kwargs = init_checkpoint.get("model_kwargs", {})
+        if saved_kwargs != model_kwargs:
+            raise SystemExit(
+                "Architecture incompatible avec --init-checkpoint : "
+                f"{saved_kwargs} != {model_kwargs}."
+            )
+        model.load_state_dict(init_checkpoint["model_state"])
     print(f"Paramètres    : {count_parameters(model):,}")
 
     if args.loss == "bce":
@@ -945,6 +979,11 @@ def main(argv: list[str] | None = None) -> int:
         "pos_weight": pos_weight,
         "model_parameters": count_parameters(model),
         "model_kwargs": model_kwargs,
+        "initialized_from": (
+            str(args.init_checkpoint)
+            if args.init_checkpoint is not None
+            else None
+        ),
     }
     (output_dir / "training_config.json").write_text(
         json.dumps(training_info, indent=2, ensure_ascii=False, default=_json_default),
