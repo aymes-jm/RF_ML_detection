@@ -864,6 +864,41 @@ checkpoint affiné est conservé dans `runs/noise_floor_4500_ft1000/` et
 l'option `--init-checkpoint` permet de reproduire ou de poursuivre
 l'entraînement.
 
+### Deuxième lot : 2 000 cas cumulés
+
+Un second lot de 1 000 vues a été généré avec la graine 4002 dans
+`data/simulated_wide_smooth_extra_1000_b`, puis concaténé au premier lot. Le
+modèle de base a cette fois été affiné sur les **2 000 vues cumulées**, avec
+1 600 vues d'entraînement, 200 de validation et 200 de test :
+
+```bash
+.venv/bin/python train_noise_floor.py \
+    --data-dir data/simulated_wide_smooth_extra_1000 \
+    --extra-data-dir data/simulated_wide_smooth_extra_1000_b \
+    --output-dir runs/noise_floor_4500_ft2000 \
+    --init-checkpoint runs/noise_floor_4500/best.pt \
+    --epochs 60 --batch-size 16 --lr 1e-4 --patience 12
+```
+
+Meilleure époque : **26** ; MAE de validation 0,0905 dB ; sur les 200 vues de
+test, MAE dans la bande **0,1000 dB** et plancher global **0,0371 dB**.
+
+Comparaison avec le modèle de base :
+
+| Jeu | Base : MAE / globale | Affiné 2 000 : MAE / globale |
+| --- | --- | --- |
+| Nouveau test (200 vues) | 0,1029 / 0,0386 dB | **0,1000** / **0,0371 dB** |
+| Ancien test 4 500 (450 vues) | **0,1001** / **0,0359 dB** | 0,1008 / 0,0367 dB |
+| Bords lissés (`taper_100`) | 0,1001 / 0,0383 dB | **0,0994** / **0,0380 dB** |
+| Spectres complets (`full_100`) | **0,0818** / 0,0307 dB | 0,0832 / **0,0295 dB** |
+| Peu de porteuses (`low_100`) | 0,1170 / 0,0422 dB | **0,1166** / **0,0391 dB** |
+
+Le second affinage améliore légèrement les nouvelles vues et le plancher
+global, et reste quasi identique sur l'ancien jeu de test. Le gain n'est pas
+assez net pour changer la référence par défaut : `runs/noise_floor_4500` est
+conservé dans la GUI, tandis que `runs/noise_floor_4500_ft2000` peut être
+sélectionné explicitement.
+
 ### Utilisation
 
 ```bash
