@@ -1044,6 +1044,64 @@ jeu, le modèle 3 500 historique obtient 89 / 100 et le modèle affiné modulé
 92 / 100. Les checkpoints sont conservés dans
 `runs/noise_floor_mod_scratch_1000/` et `runs/unet_mod_scratch_1000/`.
 
+#### Entraînement depuis zéro sur 3 000 cas modulés
+
+Le même entraînement depuis zéro a été refait avec un lot de **3 000** cas
+modulés indépendants (graine 7001,
+`data/simulated_wide_smooth_mod_scratch_3000` : 64 vues sans porteuse,
+74 165 porteuses, 1 854 vues modulées), toujours en 90 / 10 / 10
+(2 400 / 300 / 300) sur 100 époques :
+
+```bash
+.venv/bin/python simulate_transponder.py \
+    --n-samples 3000 \
+    --output-dir data/simulated_wide_smooth_mod_scratch_3000 \
+    --seed 7001 \
+    --n-carriers-min 0 --n-carriers-max 50 \
+    --symbol-rate-min-kbaud 100 --symbol-rate-max-mbaud 60
+
+.venv/bin/python train_noise_floor.py \
+    --data-dir data/simulated_wide_smooth_mod_scratch_3000 \
+    --output-dir runs/noise_floor_mod_scratch_3000 \
+    --epochs 100 --batch-size 16
+
+.venv/bin/python train_unet.py \
+    --data-dir data/simulated_wide_smooth_mod_scratch_3000 \
+    --output-dir runs/unet_mod_scratch_3000 \
+    --epochs 100 --batch-size 16 --gap-weight 10 --amp
+```
+
+Estimateur de plancher (meilleure époque 92). Sur les 300 vues de test de ce
+lot :
+
+| Modèle | MAE bande | RMSE | Plancher global |
+| --- | --- | --- | --- |
+| Base 4 500 | 0,1241 dB | 0,2005 dB | 0,0494 dB |
+| Affiné modulé | **0,1182 dB** | 0,1937 dB | **0,0487 dB** |
+| Depuis zéro, 1 000 cas | 0,2027 dB | 0,3325 dB | 0,0884 dB |
+| Depuis zéro, 3 000 cas | 0,1242 dB | **0,1912 dB** | 0,0547 dB |
+
+Avec 3 000 cas, l'estimateur réentraîné depuis zéro rejoint quasiment le
+modèle 4 500 en MAE dans la bande (0,1242 contre 0,1241 dB) et obtient un
+RMSE légèrement meilleur (0,1912 contre 0,2005 dB). Il reste un peu en
+retrait sur le plancher global et les jeux externes (`taper_100` : 0,1195 dB,
+`full_100` : 0,1187 dB, `low_100` : 0,1553 dB), mais comble l'essentiel de
+l'écart observé avec 1 000 cas.
+
+U-Net de détection (meilleure époque 94, seuil 0,75,
+`min_interval_bins=6`, `max_hole_bins=1`) :
+
+| Modèle | Succès strict | Masque | Porteuses | Fausses alarmes |
+| --- | --- | --- | --- | --- |
+| Base 3 500 | 284 / 300 (94,7 %) | 298 / 300 | 7 861 / 7 862 | 53 |
+| Affiné modulé | **291 / 300 (97,0 %)** | 298 / 300 | **7 862 / 7 862** | **27** |
+| Depuis zéro, 3 000 cas | 284 / 300 (94,7 %) | 298 / 300 | 7 861 / 7 862 | 44 |
+
+Le U-Net réentraîné sur 3 000 cas égale le modèle 3 500 en succès strict et
+réduit les fausses alarmes (44 contre 53), tout en restant derrière le modèle
+affiné modulé (97 %). Les checkpoints sont dans
+`runs/noise_floor_mod_scratch_3000/` et `runs/unet_mod_scratch_3000/`.
+
 ### Utilisation
 
 ```bash
