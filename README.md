@@ -1003,6 +1003,47 @@ l'estimation du réseau affiné :
 
 ![20 cas représentatifs de planchers de bruit simulés](docs/noise_floor_20_cases.png)
 
+#### Entraînement depuis zéro sur 1 000 cas modulés
+
+Un second lot indépendant de 1 000 cas modulés a été généré avec la graine
+6001 (`data/simulated_wide_smooth_mod_scratch_1000` : 20 vues sans porteuse,
+24 972 porteuses, 607 vues modulées), puis les deux réseaux ont été
+**réentraînés depuis zéro** avec leur configuration de référence (800 / 100 /
+100, 100 époques, apprentissage 1e-3) :
+
+```bash
+.venv/bin/python simulate_transponder.py \
+    --n-samples 1000 \
+    --output-dir data/simulated_wide_smooth_mod_scratch_1000 \
+    --seed 6001 \
+    --n-carriers-min 0 --n-carriers-max 50 \
+    --symbol-rate-min-kbaud 100 --symbol-rate-max-mbaud 60
+
+.venv/bin/python train_noise_floor.py \
+    --data-dir data/simulated_wide_smooth_mod_scratch_1000 \
+    --output-dir runs/noise_floor_mod_scratch_1000 \
+    --epochs 100 --batch-size 16
+
+.venv/bin/python train_unet.py \
+    --data-dir data/simulated_wide_smooth_mod_scratch_1000 \
+    --output-dir runs/unet_mod_scratch_1000 \
+    --epochs 100 --batch-size 16 --gap-weight 10 --amp
+```
+
+Sur les 100 vues de test de ce lot, l'estimateur de plancher réentraîné
+depuis zéro (meilleure époque 90) obtient une MAE dans la bande de
+**0,2268 dB** (RMSE 0,3437 dB, plancher global 0,0969 dB), contre 0,1521 dB
+pour le modèle 4 500 historique et 0,1384 dB pour le modèle affiné modulé.
+Sans préentraînement, les 1 000 vues ne suffisent pas à atteindre la
+précision des modèles entraînés sur 4 500 vues ou affinés depuis ceux-ci.
+
+Le U-Net réentraîné depuis zéro (meilleure époque 96, seuil 0,65,
+`min_interval_bins=6`) atteint **85 / 100** de succès strict sur ce même test,
+avec 2 379 porteuses dont 2 374 détectées et 20 fausses alarmes. Sur le même
+jeu, le modèle 3 500 historique obtient 89 / 100 et le modèle affiné modulé
+92 / 100. Les checkpoints sont conservés dans
+`runs/noise_floor_mod_scratch_1000/` et `runs/unet_mod_scratch_1000/`.
+
 ### Utilisation
 
 ```bash
