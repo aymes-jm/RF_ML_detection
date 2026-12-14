@@ -31,6 +31,8 @@ correspondent aux supports de porteuses de vérité terrain.*
   fichiers IQ et calcul de la PSD moyennée.
 - `gui_detect.py` : GUI tkinter de chargement d'une acquisition, affichage du
   spectre et des porteuses détectées.
+- `simulated_case.py` : génération à la demande d'un cas simulé homogène aux
+  jeux d'entraînement, avec sa vérité terrain.
 - `carriers_io.py` : construction du `carriers.json` compatible avec le projet
   `RF_transpondeur_characterization_with_DVB_analysis`.
 - `noise_floor.py` : estimateur annexe du plancher de bruit (réseau 1D,
@@ -70,6 +72,8 @@ correspondent aux supports de porteuses de vérité terrain.*
 - `docs/noise_floor_test5.png` : plancher estimé sur l'acquisition réelle
   `test5.json`.
 - `docs/gui_detect_noise_floor.png` : GUI avec plancher de bruit par bin.
+- `docs/gui_detect_simulated.png` : GUI sur un cas simulé à la demande, avec
+  vérité terrain et comparaison des détections.
 - `README.md` : ce document.
 
 ## Installation
@@ -712,6 +716,12 @@ La fenêtre permet de :
 
 - choisir un `acquisition.json` ; le signal IQ est lu et le spectre s'affiche
   automatiquement ;
+- générer un **cas simulé homogène aux jeux d'entraînement** avec le bouton
+  « Générer un cas simulé… » : transpondeur de 72 MHz à 80 Msps, 0 à 50
+  porteuses de 100 kbaud à 60 Mbaud, SNR de 1 à 20 dB, moyennage de 16 à 256
+  et bords lissés sur 2 MHz. La graine est aléatoire si le champ est vide, ou
+  imposée pour reproduire exactement une vue ; le `.npz` correspondant peut
+  être enregistré avec « Enregistrer le cas… » ;
 - lancer la détection et régler le seuil, la largeur minimale et les trous
   rebouchés ;
 - afficher le plancher de bruit estimé : courbe rouge sur le spectre, niveau
@@ -719,10 +729,20 @@ La fenêtre permet de :
   pour l'afficher ou le masquer ; le checkpoint `runs/noise_floor_4500/best.pt`
   est trouvé automatiquement (ou le run `noise_floor*` le plus récent) ;
 - visualiser les intervalles détectés sur le spectre et le tableau des
-  porteuses (fréquence centrale RF, bande, SNR, bins, confiance) ;
-- exporter le résultat en `carriers.json`.
+  porteuses (fréquence centrale RF, bande, SNR, bins, confiance). Sur un cas
+  simulé, la vérité terrain est superposée en pointillés verts et la barre
+  d'état indique les porteuses retrouvées, manquées et les fausses alarmes ;
+- exporter le résultat en `carriers.json`. Pour un cas simulé qui n'a pas été
+  enregistré explicitement, le spectre est aussi écrit à côté du JSON
+  (`carriers_spectrum.npz`) afin que `source.signal_file` reste valide.
 
 ![GUI de détection](docs/gui_detect.png)
+
+Sur un cas simulé (graine 5000, 22 porteuses), le U-Net retrouve les
+**22 porteuses sur 22**, sans fausse alarme, et l'estimateur de plancher suit
+l'ondulation du canal :
+
+![GUI sur un cas simulé](docs/gui_detect_simulated.png)
 
 Sur l'acquisition réelle `test5.json`, la GUI détecte 60 porteuses et élimine
 les deux artefacts de bord du filtre passe-bande :
