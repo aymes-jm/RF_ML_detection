@@ -76,13 +76,19 @@ def sim_config_from_raw(raw: dict[str, Any]) -> SimConfig:
     Les datasets antérieurs à l'ajout de ``edge_taper_hz`` ne contiennent pas
     ce champ : ils avaient été générés avec une transition abrupte (0 Hz). On
     utilise donc 0 Hz par défaut lorsque le champ est absent, et non la valeur
-    courante de ``SimConfig``.
+    courante de ``SimConfig``. De même, les datasets antérieurs à la modulation
+    lente de l'ondulation n'ont pas de champ ``ripple_mod_depth_max`` : leur
+    amplitude d'ondulation était constante, donc la profondeur est mise à 0.
     """
 
     allowed = {field.name for field in fields(SimConfig)}
     values = {key: value for key, value in raw.items() if key in allowed}
     if "edge_taper_hz" not in values:
         values["edge_taper_hz"] = 0.0
+    if "ripple_mod_depth_max" not in values:
+        values["ripple_mod_depth_max"] = 0.0
+    if "ripple_mod_cycles_max" not in values:
+        values["ripple_mod_cycles_max"] = 0
     if "rolloffs" in values:
         values["rolloffs"] = tuple(values["rolloffs"])
     return SimConfig(**values)
@@ -104,6 +110,9 @@ def expected_noise_floor_db(
     ripple_pp_db: float,
     ripple_cycles: int,
     ripple_phase_rad: float,
+    ripple_mod_depth: float = 0.0,
+    ripple_mod_cycles: int = 0,
+    ripple_mod_phase_rad: float = 0.0,
 ) -> np.ndarray:
     """Plancher de bruit attendu (dB) pour chaque bin d'une vue simulée."""
 
@@ -113,6 +122,9 @@ def expected_noise_floor_db(
         float(ripple_pp_db),
         int(ripple_cycles),
         float(ripple_phase_rad),
+        float(ripple_mod_depth),
+        int(ripple_mod_cycles),
+        float(ripple_mod_phase_rad),
     )
     return 10.0 * np.log10(np.maximum(cfg.noise_psd * gain, 1e-30))
 
@@ -172,12 +184,26 @@ def expected_noise_floor_from_sample(
     ripple_phase_rad = (
         float(sample["ripple_phase_rad"]) if "ripple_phase_rad" in sample else 0.0
     )
+    ripple_mod_depth = (
+        float(sample["ripple_mod_depth"]) if "ripple_mod_depth" in sample else 0.0
+    )
+    ripple_mod_cycles = (
+        int(sample["ripple_mod_cycles"]) if "ripple_mod_cycles" in sample else 0
+    )
+    ripple_mod_phase_rad = (
+        float(sample["ripple_mod_phase_rad"])
+        if "ripple_mod_phase_rad" in sample
+        else 0.0
+    )
     floor_db = expected_noise_floor_db(
         freq_hz,
         cfg,
         ripple_pp_db,
         ripple_cycles,
         ripple_phase_rad,
+        ripple_mod_depth,
+        ripple_mod_cycles,
+        ripple_mod_phase_rad,
     )
     in_band = (freq_hz >= transponder_start) & (freq_hz <= transponder_end)
     psd_db = np.asarray(sample["psd_db"], dtype=np.float64)

@@ -50,8 +50,27 @@ def test_expected_noise_floor_matches_channel_gain() -> None:
         np.fft.fftfreq(cfg.n_fft, d=1.0 / cfg.sample_rate_hz)
     ).astype(np.float64)
     ripple_db, cycles, phase = 4.5, 3, 0.8
-    gain = _channel_gain_linear(freq_hz, cfg, ripple_db, cycles, phase)
-    floor_db = expected_noise_floor_db(freq_hz, cfg, ripple_db, cycles, phase)
+    mod_depth, mod_cycles, mod_phase = 0.5, 1, 0.4
+    gain = _channel_gain_linear(
+        freq_hz,
+        cfg,
+        ripple_db,
+        cycles,
+        phase,
+        mod_depth,
+        mod_cycles,
+        mod_phase,
+    )
+    floor_db = expected_noise_floor_db(
+        freq_hz,
+        cfg,
+        ripple_db,
+        cycles,
+        phase,
+        mod_depth,
+        mod_cycles,
+        mod_phase,
+    )
     assert np.allclose(floor_db, 10.0 * np.log10(cfg.noise_psd * gain))
 
     # Bords du transpondeur : gain ramené à 1 (0 dB).
@@ -84,6 +103,15 @@ def test_sim_config_without_edge_taper_uses_zero() -> None:
     raw.pop("edge_taper_hz", None)
     cfg = sim_config_from_raw(raw)
     assert cfg.edge_taper_hz == 0.0
+
+
+def test_sim_config_without_ripple_modulation_uses_zero() -> None:
+    raw = dataclasses.asdict(SimConfig())
+    raw.pop("ripple_mod_depth_max", None)
+    raw.pop("ripple_mod_cycles_max", None)
+    cfg = sim_config_from_raw(raw)
+    assert cfg.ripple_mod_depth_max == 0.0
+    assert cfg.ripple_mod_cycles_max == 0
 
 
 def test_load_noise_floor_dataset_produces_relative_targets(

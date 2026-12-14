@@ -86,6 +86,21 @@ def load_sample(path: Path, config: SimConfig) -> SpectrumSample:
             ripple_cycles=int(data["ripple_cycles"]),
             ripple_phase_rad=float(data["ripple_phase_rad"]),
             config=config,
+            ripple_mod_depth=(
+                float(data["ripple_mod_depth"])
+                if "ripple_mod_depth" in data
+                else 0.0
+            ),
+            ripple_mod_cycles=(
+                int(data["ripple_mod_cycles"])
+                if "ripple_mod_cycles" in data
+                else 0
+            ),
+            ripple_mod_phase_rad=(
+                float(data["ripple_mod_phase_rad"])
+                if "ripple_mod_phase_rad" in data
+                else 0.0
+            ),
         )
 
 

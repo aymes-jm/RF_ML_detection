@@ -8,7 +8,9 @@ plancher :
 - transpondeur de 72 MHz, bande de base complexe à 80 Msps, 8 192 bins ;
 - 0 à 50 porteuses, de 100 kbaud à 60 Mbaud, SRRC de rolloff 0,05 à 0,40 ;
 - SNR de 1 à 20 dB, moyennage de 16 à 256 périodogrammes ;
-- ondulation de canal jusqu'à 5 dB et bords lissés sur 2 MHz.
+- ondulation de canal jusqu'à 5 dB, dont l'amplitude peut être modulée par
+  une vobulation lente secondaire (0 à 3 cycles, profondeur jusqu'à 0,6), et
+  bords lissés sur 2 MHz.
 
 Le spectre produit est directement exploitable par la chaîne de détection,
 sans passer par un fichier IQ ou un ``acquisition.json``.

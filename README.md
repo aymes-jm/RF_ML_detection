@@ -718,10 +718,11 @@ La fenêtre permet de :
   automatiquement ;
 - générer un **cas simulé homogène aux jeux d'entraînement** avec le bouton
   « Générer un cas simulé… » : transpondeur de 72 MHz à 80 Msps, 0 à 50
-  porteuses de 100 kbaud à 60 Mbaud, SNR de 1 à 20 dB, moyennage de 16 à 256
-  et bords lissés sur 2 MHz. La graine est aléatoire si le champ est vide, ou
-  imposée pour reproduire exactement une vue ; le `.npz` correspondant peut
-  être enregistré avec « Enregistrer le cas… » ;
+  porteuses de 100 kbaud à 60 Mbaud, SNR de 1 à 20 dB, moyennage de 16 à 256,
+  ondulation modulée par une vobulation lente secondaire et bords lissés sur
+  2 MHz. La graine est aléatoire si le champ est vide, ou imposée pour
+  reproduire exactement une vue ; le `.npz` correspondant peut être enregistré
+  avec « Enregistrer le cas… » ;
 - lancer la détection et régler le seuil, la largeur minimale et les trous
   rebouchés ;
 - afficher le plancher de bruit estimé : courbe rouge sur le spectre, niveau
@@ -975,6 +976,11 @@ checkpoint explicite reste possible :
 > courbe plausible et robuste, mais le plancher absolu dépend du calibrage et
 > du traitement Welch ; les SNR locaux restent à interpréter avec la marge
 > `cfar_margin_db`.
+>
+> Les checkpoints actuels (`runs/unet_*`, `runs/noise_floor_4500`) ont été
+> entraînés avant l'ajout de la modulation lente de l'ondulation. Les nouveaux
+> cas simulés incluent cette modulation ; un réentraînement est nécessaire
+> pour que les réseaux apprennent pleinement ces variations d'amplitude.
 
 ## Détection d'un spectre unique et `carriers.json`
 
@@ -1074,7 +1080,15 @@ transpondeur :
 - amplitude crête-à-crête de 0 à 5 dB ;
 - 0 à 5 cycles sur la bande ;
 - phase aléatoire ;
-- 0 cycle signifie pas d'ondulation.
+- 0 cycle signifie pas d'ondulation ;
+- l'amplitude peut être modulée par une **vobulation lente secondaire** :
+  `A(u) = 1 + profondeur * cos(2π * cycles_mod * u + phase_mod)`, avec 0 à
+  3 cycles de modulation et une profondeur de 0 à 0,6 (l'amplitude locale
+  varie alors entre 0,4 et 1,6 fois l'amplitude nominale). La modulation est
+  réglée par `ripple_mod_depth_max` et `ripple_mod_cycles_max`
+  (`--ripple-mod-depth-max`, `--ripple-mod-cycles-max`) ; 0 cycle ou une
+  profondeur nulle redonne une amplitude constante. Les jeux de données
+  antérieurs à cette option restent relus avec une amplitude constante.
 
 Le gain du canal est appliqué au signal et au bruit dans la bande du
 transpondeur. Le bruit hors transpondeur reste au niveau nominal.

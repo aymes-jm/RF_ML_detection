@@ -57,6 +57,11 @@ class SimConfig:
 
     ripple_db_max: float = 5.0
     ripple_cycles_max: int = 5
+    # Modulation lente de l'amplitude de l'ondulation : la profondeur est une
+    # fraction de l'amplitude nominale (0 = amplitude constante, 1 = amplitude
+    # modulée entre 0 et 2 fois la valeur nominale).
+    ripple_mod_depth_max: float = 0.6
+    ripple_mod_cycles_max: int = 3
 
     # Taux d'occupation du transpondeur par les supports SRRC, hors gaps.
     occupancy_min: float = 0.55
@@ -114,6 +119,12 @@ class SimConfig:
             raise ValueError("ripple_db_max doit être dans [0, 20] dB.")
         if not (0 <= self.ripple_cycles_max <= 50):
             raise ValueError("ripple_cycles_max doit être dans [0, 50].")
+        if not (0.0 <= self.ripple_mod_depth_max <= 1.0):
+            raise ValueError(
+                "ripple_mod_depth_max doit être dans [0, 1]."
+            )
+        if not (0 <= self.ripple_mod_cycles_max <= 50):
+            raise ValueError("ripple_mod_cycles_max doit être dans [0, 50].")
         if not (0 <= self.occupancy_min < self.occupancy_max < 1):
             raise ValueError("La plage d'occupation doit être dans [0, 1[.")
         if not (0 <= self.edge_margin_fraction < 0.2):
@@ -178,6 +189,9 @@ class SpectrumSample:
     ripple_cycles: int
     ripple_phase_rad: float
     config: SimConfig
+    ripple_mod_depth: float = 0.0
+    ripple_mod_cycles: int = 0
+    ripple_mod_phase_rad: float = 0.0
 
     @property
     def intervals_hz(self) -> np.ndarray:
@@ -193,6 +207,9 @@ class SpectrumSample:
             "ripple_pp_db": float(self.ripple_pp_db),
             "ripple_cycles": int(self.ripple_cycles),
             "ripple_phase_rad": float(self.ripple_phase_rad),
+            "ripple_mod_depth": float(self.ripple_mod_depth),
+            "ripple_mod_cycles": int(self.ripple_mod_cycles),
+            "ripple_mod_phase_rad": float(self.ripple_mod_phase_rad),
             "transponder_start_hz": float(self.config.transponder_start_hz),
             "transponder_end_hz": float(self.config.transponder_end_hz),
             "freq_min_hz": float(self.freq_hz[0]),
@@ -458,15 +475,25 @@ def build_signal_psd(
 
 def _sample_ripple(
     rng: np.random.Generator, cfg: SimConfig
-) -> tuple[float, int, float]:
-    """Tire une ondulation sinusoïdale de canal (amplitude crête-à-crête)."""
+) -> tuple[float, int, float, float, int, float]:
+    """Tire une ondulation sinusoïdale modulée en amplitude.
+
+    L'ondulation primaire est décrite par son amplitude crête-à-crête, son
+    nombre de cycles et sa phase. Une vobulation lente secondaire peut moduler
+    cette amplitude selon ``1 + profondeur * cos(2π * cycles_mod * u + phase)``.
+    """
 
     cycles = int(rng.integers(0, cfg.ripple_cycles_max + 1))
     if cycles == 0:
-        return 0.0, 0, 0.0
+        return 0.0, 0, 0.0, 0.0, 0, 0.0
     ripple_pp_db = float(rng.uniform(0.0, cfg.ripple_db_max))
     phase_rad = float(rng.uniform(0.0, 2.0 * math.pi))
-    return ripple_pp_db, cycles, phase_rad
+    mod_cycles = int(rng.integers(0, cfg.ripple_mod_cycles_max + 1))
+    if mod_cycles == 0 or cfg.ripple_mod_depth_max <= 0.0:
+        return ripple_pp_db, cycles, phase_rad, 0.0, 0, 0.0
+    mod_depth = float(rng.uniform(0.0, cfg.ripple_mod_depth_max))
+    mod_phase_rad = float(rng.uniform(0.0, 2.0 * math.pi))
+    return ripple_pp_db, cycles, phase_rad, mod_depth, mod_cycles, mod_phase_rad
 
 
 def _channel_gain_linear(
@@ -475,6 +502,9 @@ def _channel_gain_linear(
     ripple_pp_db: float,
     ripple_cycles: int,
     ripple_phase_rad: float,
+    ripple_mod_depth: float = 0.0,
+    ripple_mod_cycles: int = 0,
+    ripple_mod_phase_rad: float = 0.0,
 ) -> np.ndarray:
     gain = np.ones_like(freq_hz, dtype=np.float64)
     if ripple_cycles <= 0 or ripple_pp_db <= 0:
@@ -484,7 +514,15 @@ def _channel_gain_linear(
         freq_hz <= cfg.transponder_end_hz
     )
     u = (freq_hz[inside] - cfg.transponder_start_hz) / cfg.transponder_bw_hz
-    gain_db = 0.5 * ripple_pp_db * np.cos(
+    amplitude = np.ones_like(u)
+    if ripple_mod_cycles > 0 and ripple_mod_depth > 0:
+        amplitude = 1.0 + ripple_mod_depth * np.cos(
+            2.0 * math.pi * ripple_mod_cycles * u + ripple_mod_phase_rad
+        )
+        # Une profondeur <= 1 garantit une amplitude positive ; le clip protège
+        # aussi les appels directs avec une valeur plus élevée.
+        amplitude = np.maximum(amplitude, 0.0)
+    gain_db = 0.5 * ripple_pp_db * amplitude * np.cos(
         2.0 * math.pi * ripple_cycles * u + ripple_phase_rad
     )
     if cfg.edge_taper_hz > 0:
@@ -544,13 +582,23 @@ def generate_sample(
     carriers = _sample_carrier_layout(rng, cfg)
 
     signal_psd = build_signal_psd(freq_hz, carriers, cfg)
-    ripple_pp_db, ripple_cycles, ripple_phase_rad = _sample_ripple(rng, cfg)
+    (
+        ripple_pp_db,
+        ripple_cycles,
+        ripple_phase_rad,
+        ripple_mod_depth,
+        ripple_mod_cycles,
+        ripple_mod_phase_rad,
+    ) = _sample_ripple(rng, cfg)
     channel_gain = _channel_gain_linear(
         freq_hz,
         cfg,
         ripple_pp_db,
         ripple_cycles,
         ripple_phase_rad,
+        ripple_mod_depth,
+        ripple_mod_cycles,
+        ripple_mod_phase_rad,
     )
 
     avg_exp_min = int(round(math.log2(cfg.avg_min)))
@@ -576,6 +624,9 @@ def generate_sample(
         ripple_cycles=ripple_cycles,
         ripple_phase_rad=ripple_phase_rad,
         config=cfg,
+        ripple_mod_depth=ripple_mod_depth,
+        ripple_mod_cycles=ripple_mod_cycles,
+        ripple_mod_phase_rad=ripple_mod_phase_rad,
     )
 
 
@@ -604,6 +655,9 @@ def save_sample(sample: SpectrumSample, path: Path) -> None:
         ripple_pp_db=np.float64(sample.ripple_pp_db),
         ripple_cycles=np.int32(sample.ripple_cycles),
         ripple_phase_rad=np.float64(sample.ripple_phase_rad),
+        ripple_mod_depth=np.float64(sample.ripple_mod_depth),
+        ripple_mod_cycles=np.int32(sample.ripple_mod_cycles),
+        ripple_mod_phase_rad=np.float64(sample.ripple_mod_phase_rad),
         transponder_start_hz=np.float64(sample.config.transponder_start_hz),
         transponder_end_hz=np.float64(sample.config.transponder_end_hz),
     )
@@ -656,6 +710,12 @@ def plot_sample(sample: SpectrumSample, path: Path) -> None:
         f"Vue {sample.sample_id} - {len(sample.carriers)} porteuses - "
         f"moyennage {sample.n_avg} - ondulation {sample.ripple_pp_db:.2f} dB "
         f"({sample.ripple_cycles} cycles)"
+        + (
+            f" - modulation {sample.ripple_mod_depth:.2f} "
+            f"({sample.ripple_mod_cycles} cycles)"
+            if sample.ripple_mod_cycles > 0
+            else ""
+        )
     )
     ax.grid(True, alpha=0.2)
     fig.tight_layout()
@@ -737,6 +797,21 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--avg-max", type=int, default=256)
     parser.add_argument("--ripple-max-db", type=float, default=5.0)
     parser.add_argument("--ripple-cycles-max", type=int, default=5)
+    parser.add_argument(
+        "--ripple-mod-depth-max",
+        type=float,
+        default=0.6,
+        help=(
+            "Profondeur maximale de la modulation lente de l'amplitude de "
+            "l'ondulation (0 = amplitude constante, 1 = modulation de 0 à 2x)."
+        ),
+    )
+    parser.add_argument(
+        "--ripple-mod-cycles-max",
+        type=int,
+        default=3,
+        help="Nombre maximal de cycles de la vobulation lente secondaire.",
+    )
     parser.add_argument("--occupancy-min", type=float, default=0.55)
     parser.add_argument("--occupancy-max", type=float, default=0.92)
     parser.add_argument("--min-gap-bins", type=float, default=2.0)
@@ -775,6 +850,8 @@ def main(argv: list[str] | None = None) -> int:
         avg_max=args.avg_max,
         ripple_db_max=args.ripple_max_db,
         ripple_cycles_max=args.ripple_cycles_max,
+        ripple_mod_depth_max=args.ripple_mod_depth_max,
+        ripple_mod_cycles_max=args.ripple_mod_cycles_max,
         occupancy_min=args.occupancy_min,
         occupancy_max=args.occupancy_max,
         min_gap_bins=args.min_gap_bins,

@@ -23,6 +23,8 @@ def test_training_like_config_matches_recent_datasets() -> None:
     assert cfg.snr_db_min == 1.0
     assert cfg.snr_db_max == 20.0
     assert (cfg.avg_min, cfg.avg_max) == (16, 256)
+    assert cfg.ripple_mod_depth_max == 0.6
+    assert cfg.ripple_mod_cycles_max == 3
 
 
 def test_generated_case_is_reproducible() -> None:

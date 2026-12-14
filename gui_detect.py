@@ -245,14 +245,16 @@ class DetectorApp:
             self.floor_check.configure(state="disabled")
 
         info_line = ttk.Frame(toolbar)
-        info_line.grid(row=3, column=0, columnspan=6, sticky="ew", pady=(6, 0))
+        info_line.grid(row=3, column=0, columnspan=7, sticky="ew", pady=(6, 0))
         ttk.Label(
             info_line,
             textvariable=self.info_var,
             foreground="#1f4e79",
         ).pack(side="left")
+        floor_line = ttk.Frame(toolbar)
+        floor_line.grid(row=4, column=0, columnspan=7, sticky="ew")
         ttk.Label(
-            info_line,
+            floor_line,
             textvariable=self.floor_info_var,
             foreground="#b03020",
         ).pack(side="right")
@@ -465,14 +467,21 @@ class DetectorApp:
             self.floor_info_var.set("Plancher estimé : masqué")
 
         self.path_var.set(f"Cas simulé — graine {seed}")
+        ripple_text = (
+            f"ondulation = {sample.ripple_pp_db:.2f} dB "
+            f"({sample.ripple_cycles} cycles)"
+        )
+        if sample.ripple_mod_cycles > 0:
+            ripple_text += (
+                f" | modulation lente = {sample.ripple_mod_depth:.2f} "
+                f"({sample.ripple_mod_cycles} cycles)"
+            )
         self.info_var.set(
             f"Fs = {sample.config.sample_rate_hz / 1e6:.3f} MHz | "
             f"bande = {sample.config.transponder_bw_hz / 1e6:.3f} MHz | "
             f"simulation graine {seed} | "
             f"{len(sample.carriers)} porteuse(s) simulée(s) | "
-            f"moyennage = {sample.n_avg} | "
-            f"ondulation = {sample.ripple_pp_db:.2f} dB "
-            f"({sample.ripple_cycles} cycles)"
+            f"moyennage = {sample.n_avg} | {ripple_text}"
         )
         self._draw_spectrum()
         self.update_status(
