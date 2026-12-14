@@ -67,6 +67,8 @@ correspondent aux supports de porteuses de vérité terrain.*
   transpondeur, avec et sans lissage.
 - `docs/noise_floor_example.png` : plancher de bruit vrai et estimé sur une vue
   simulée.
+- `docs/noise_floor_20_cases.png` : 20 cas représentatifs de planchers de
+  bruit simulés, avec modulation lente de l'ondulation.
 - `docs/noise_floor_training_curves.png` : courbes d'entraînement de
   l'estimateur de plancher.
 - `docs/noise_floor_test5.png` : plancher estimé sur l'acquisition réelle
@@ -993,6 +995,13 @@ L'affinage améliore le nouveau cas modulé (96 % contre 94 %, plus aucune
 porteuse manquée ni fusion, fausses alarmes divisées par 3,5) tout en
 maintenant ou améliorant légèrement les jeux de test historiques. Le
 checkpoint est disponible dans `runs/unet_3500_mod_ft1000/best.pt`.
+
+La figure ci-dessous montre 20 cas représentatifs du lot modulé (1 vue sans
+porteuse, 3 vues à amplitude constante, 16 vues modulées sur 1 à 3 cycles ;
+0 à 50 porteuses ; ondulation de 0,32 à 4,90 dBpp) avec la vérité terrain et
+l'estimation du réseau affiné :
+
+![20 cas représentatifs de planchers de bruit simulés](docs/noise_floor_20_cases.png)
 
 ### Utilisation
 
