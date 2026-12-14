@@ -5,13 +5,15 @@ Le script charge un descripteur ``acquisition.json``, lit le fichier IQ
 associé, calcule un spectre moyenné, puis affiche :
 
 - le spectre avec les intervalles détectés ;
+- le plancher de bruit estimé par le réseau annexe (courbe rouge et niveau
+  médian dans la bande) ;
 - un tableau des porteuses (fréquence centrale, bande, SNR, confiance) ;
 - la possibilité d'exporter le résultat au format ``carriers.json`` du projet
   ``RF_transpondeur_characterization_with_DVB_analysis``.
 
 Lancement :
     python gui_detect.py
-    python gui_detect.py --checkpoint runs/unet_2500/best.pt
+    python gui_detect.py --checkpoint runs/unet_3500/best.pt
 """
 
 from __future__ import annotations
@@ -50,6 +52,7 @@ from detect_carriers import (  # noqa: E402
 )
 from evaluate_unet import load_model  # noqa: E402
 from noise_floor import (  # noqa: E402
+    discover_noise_floor_checkpoint,
     load_noise_floor_model,
     predict_noise_floor,
 )
@@ -65,7 +68,13 @@ class DetectorApp:
         checkpoint: Path,
         noise_floor_checkpoint: Path | None = None,
     ) -> None:
+        if noise_floor_checkpoint is None:
+            noise_floor_checkpoint = discover_noise_floor_checkpoint()
         self.noise_floor_checkpoint = noise_floor_checkpoint
+        self.noise_floor_available = bool(
+            noise_floor_checkpoint is not None
+            and noise_floor_checkpoint.is_file()
+        )
         self.root = root
         self.root.title("Détection de porteuses — U-Net 1D")
         self.root.geometry("1400x820")
@@ -77,6 +86,10 @@ class DetectorApp:
         self.max_hole_var = tk.StringVar(value="0")
         self.path_var = tk.StringVar(value="Aucun fichier chargé")
         self.info_var = tk.StringVar(value="")
+        self.floor_info_var = tk.StringVar(value="")
+        self.show_floor_var = tk.BooleanVar(
+            value=self.noise_floor_available
+        )
         self.status_var = tk.StringVar(value="Prêt.")
 
         self.acquisition: Acquisition | None = None
@@ -91,6 +104,10 @@ class DetectorApp:
         self._build_ui()
         self._draw_spectrum()
         self.root.after(50, self._poll_queue)
+        if not self.noise_floor_available:
+            self.floor_info_var.set(
+                "Plancher estimé : modèle introuvable"
+            )
 
     # ------------------------------------------------------------------
     # Construction de l'interface
@@ -179,12 +196,28 @@ class DetectorApp:
             state="disabled",
         )
         self.export_button.pack(side="left")
+        self.floor_check = ttk.Checkbutton(
+            params,
+            text="Plancher estimé",
+            variable=self.show_floor_var,
+            command=self._on_toggle_floor,
+        )
+        self.floor_check.pack(side="left", padx=(14, 4))
+        if not self.noise_floor_available:
+            self.floor_check.configure(state="disabled")
 
+        info_line = ttk.Frame(toolbar)
+        info_line.grid(row=3, column=0, columnspan=6, sticky="ew", pady=(6, 0))
         ttk.Label(
-            toolbar,
+            info_line,
             textvariable=self.info_var,
             foreground="#1f4e79",
-        ).grid(row=3, column=0, columnspan=6, sticky="w", pady=(6, 0))
+        ).pack(side="left")
+        ttk.Label(
+            info_line,
+            textvariable=self.floor_info_var,
+            foreground="#b03020",
+        ).pack(side="right")
 
         paned = ttk.Panedwindow(self.root, orient="horizontal")
         paned.grid(row=1, column=0, sticky="nsew", padx=8, pady=(0, 6))
@@ -301,6 +334,12 @@ class DetectorApp:
         self.payload = None
         self.floor_db = None
         self.export_button.configure(state="disabled")
+        if not self.noise_floor_available:
+            self.floor_info_var.set("Plancher estimé : modèle introuvable")
+        elif self.show_floor_var.get():
+            self.floor_info_var.set("Plancher estimé : calcul en cours…")
+        else:
+            self.floor_info_var.set("Plancher estimé : masqué")
 
         duration = (
             (acquisition.n_samples or 0) / acquisition.sample_rate_hz
@@ -368,7 +407,10 @@ class DetectorApp:
         self.update_status("Chargement du modèle et détection…")
         self._run_async(
             lambda: self._detect_worker(
-                checkpoint, threshold, min_bins, max_hole
+                checkpoint,
+                threshold,
+                min_bins,
+                max_hole,
             ),
             self._on_detected,
         )
@@ -402,10 +444,7 @@ class DetectorApp:
             device=device,
         )
         floor_db: np.ndarray | None = None
-        if (
-            self.noise_floor_checkpoint is not None
-            and self.noise_floor_checkpoint.is_file()
-        ):
+        if self.noise_floor_available and self.noise_floor_checkpoint is not None:
             floor_model, floor_checkpoint = load_noise_floor_model(
                 self.noise_floor_checkpoint, device
             )
@@ -447,6 +486,54 @@ class DetectorApp:
         )
         return payload, floor_db
 
+    def _floor_stats(self) -> tuple[float, float, float] | None:
+        """Médiane, minimum et maximum du plancher dans la bande."""
+
+        if self.floor_db is None:
+            return None
+        values = self.floor_db
+        if self.acquisition is not None and self.freq_hz is not None:
+            half_bw = 0.5 * self.acquisition.bandwidth_hz
+            in_band = (self.freq_hz >= -half_bw) & (
+                self.freq_hz <= half_bw
+            )
+            if np.any(in_band):
+                values = self.floor_db[in_band]
+        return (
+            float(np.median(values)),
+            float(np.min(values)),
+            float(np.max(values)),
+        )
+
+    def _update_floor_info(self) -> None:
+        if not self.noise_floor_available:
+            self.floor_info_var.set("Plancher estimé : modèle introuvable")
+            return
+        if not self.show_floor_var.get():
+            self.floor_info_var.set("Plancher estimé : masqué")
+            return
+        stats = self._floor_stats()
+        if stats is None:
+            self.floor_info_var.set("Plancher estimé : non calculé")
+            return
+        median_db, min_db, max_db = stats
+        self.floor_info_var.set(
+            f"Plancher estimé : médiane {median_db:+.2f} dB "
+            f"(min {min_db:+.2f}, max {max_db:+.2f})"
+        )
+
+    def _on_toggle_floor(self) -> None:
+        self._update_floor_info()
+        if (
+            self.show_floor_var.get()
+            and self.floor_db is None
+            and self.freq_hz is not None
+            and self.acquisition is not None
+        ):
+            self.detect()
+            return
+        self._draw_spectrum()
+
     def _on_detected(
         self,
         result: tuple[dict[str, Any], np.ndarray | None],
@@ -457,17 +544,11 @@ class DetectorApp:
         self.export_button.configure(state="normal")
         self._fill_table()
         self._draw_spectrum()
+        self._update_floor_info()
         floor_text = ""
-        if floor_db is not None:
-            if self.acquisition is not None:
-                half_bw = 0.5 * self.acquisition.bandwidth_hz
-                in_band = (self.freq_hz >= -half_bw) & (
-                    self.freq_hz <= half_bw
-                )
-            else:
-                in_band = np.ones_like(floor_db, dtype=bool)
-            values = floor_db[in_band] if np.any(in_band) else floor_db
-            floor_text = f", plancher médian {np.median(values):+.2f} dB"
+        stats = self._floor_stats()
+        if stats is not None:
+            floor_text = f", plancher médian {stats[0]:+.2f} dB"
         self.update_status(
             f"{payload['n_carriers']} porteuse(s) détectée(s) — "
             f"seuil {payload['detection']['threshold']:.2f}, "
@@ -504,13 +585,20 @@ class DetectorApp:
             return
 
         frequency_mhz = self._frequency_mhz()
-        axes.plot(frequency_mhz, self.psd_db, color="#1f77b4", linewidth=0.7, label="PSD")
-        if self.floor_db is not None:
+        axes.plot(
+            frequency_mhz,
+            self.psd_db,
+            color="#1f77b4",
+            linewidth=0.7,
+            label="PSD",
+        )
+        if self.floor_db is not None and self.show_floor_var.get():
             axes.plot(
                 frequency_mhz,
                 self.floor_db,
                 color="#d62728",
-                linewidth=1.4,
+                linewidth=1.8,
+                zorder=4,
                 label="Plancher estimé",
             )
             axes.legend(loc="upper right", fontsize=8)
@@ -641,8 +729,13 @@ class DetectorApp:
             self.min_bins_spin,
             self.max_hole_spin,
             self.checkpoint_entry,
+            self.floor_check,
         ):
             widget.configure(state=state)
+        if not busy:
+            self.floor_check.configure(
+                state="normal" if self.noise_floor_available else "disabled"
+            )
         if not busy and self.payload is not None:
             self.export_button.configure(state="normal")
         else:
@@ -721,8 +814,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help=(
-            "Checkpoint de l'estimateur de plancher de bruit ; s'il est "
-            "fourni, le plancher estimé est tracé et utilisé dans l'export."
+            "Checkpoint de l'estimateur de plancher de bruit. Par défaut, "
+            "runs/noise_floor_4500/best.pt est recherché, puis le run "
+            "noise_floor* le plus récent. La case « Plancher estimé » "
+            "contrôle l'affichage et son utilisation dans l'export."
         ),
     )
     return parser

@@ -14,6 +14,7 @@ from estimate_noise_floor import main as estimate_noise_floor_main
 from noise_floor import (
     NoiseFloorLoss,
     NoiseFloorNet1D,
+    discover_noise_floor_checkpoint,
     expected_noise_floor_db,
     load_noise_floor_dataset,
     sim_config_from_raw,
@@ -59,6 +60,23 @@ def test_expected_noise_floor_matches_channel_gain() -> None:
     # Le plancher varie bien à l'intérieur de la bande.
     in_band = np.abs(freq_hz) < 30e6
     assert np.ptp(floor_db[in_band]) > 3.0
+
+
+def test_discover_noise_floor_checkpoint(tmp_path: Path) -> None:
+    assert discover_noise_floor_checkpoint(tmp_path) is None
+
+    older = tmp_path / "noise_floor_100" / "best.pt"
+    newer = tmp_path / "noise_floor_200" / "best.pt"
+    older.parent.mkdir()
+    newer.parent.mkdir()
+    older.write_bytes(b"x")
+    newer.write_bytes(b"y")
+    assert discover_noise_floor_checkpoint(tmp_path) in {older, newer}
+
+    preferred = tmp_path / "noise_floor_4500" / "best.pt"
+    preferred.parent.mkdir()
+    preferred.write_bytes(b"z")
+    assert discover_noise_floor_checkpoint(tmp_path) == preferred
 
 
 def test_sim_config_without_edge_taper_uses_zero() -> None:

@@ -714,6 +714,10 @@ La fenêtre permet de :
   automatiquement ;
 - lancer la détection et régler le seuil, la largeur minimale et les trous
   rebouchés ;
+- afficher le plancher de bruit estimé : courbe rouge sur le spectre, niveau
+  médian/min/max dans la bande en haut à droite, case « Plancher estimé »
+  pour l'afficher ou le masquer ; le checkpoint `runs/noise_floor_4500/best.pt`
+  est trouvé automatiquement (ou le run `noise_floor*` le plus récent) ;
 - visualiser les intervalles détectés sur le spectre et le tableau des
   porteuses (fréquence centrale RF, bande, SNR, bins, confiance) ;
 - exporter le résultat en `carriers.json`.
@@ -837,7 +841,8 @@ segments), le plancher médian estimé est **−0,51 dB** :
 Le JSON produit contient la courbe `noise_floor.level_db` alignée sur
 `frequency_hz`, ainsi que `global_floor_db` (médiane dans la bande),
 `mean_floor_db`, `min_floor_db`, `max_floor_db` et la référence
-`reference_db`.
+`reference_db`. Si `--checkpoint` est omis, le même mécanisme de recherche
+automatique que la GUI est utilisé.
 
 ### Intégration à `carriers.json` et à la GUI
 
@@ -854,8 +859,11 @@ support.
     --output carriers.json
 ```
 
-La GUI accepte le même argument ; le plancher est tracé en rouge sur le
-spectre et utilisé dans l'export :
+La GUI trouve automatiquement le checkpoint de l'estimateur
+(`runs/noise_floor_4500/best.pt`, sinon le run `noise_floor*` le plus récent) :
+le plancher est tracé en rouge sur le spectre et utilisé dans l'export. La
+case « Plancher estimé » permet de le masquer ou de le réafficher. Un
+checkpoint explicite reste possible :
 
 ```bash
 .venv/bin/python gui_detect.py \

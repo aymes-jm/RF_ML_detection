@@ -44,6 +44,27 @@ from simulate_transponder import SimConfig, _channel_gain_linear
 REFERENCE_PERCENTILE = 5.0
 
 
+def discover_noise_floor_checkpoint(
+    runs_dir: Path = Path("runs"),
+) -> Path | None:
+    """Trouve le checkpoint de l'estimateur de plancher de bruit.
+
+    Le run ``noise_floor_4500`` est privilégié ; à défaut, le checkpoint le
+    plus récent parmi ``runs/noise_floor*/best.pt`` est retourné.
+    """
+
+    runs_dir = Path(runs_dir)
+    preferred = runs_dir / "noise_floor_4500" / "best.pt"
+    if preferred.is_file():
+        return preferred
+    candidates = sorted(
+        runs_dir.glob("noise_floor*/best.pt"),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+    return candidates[0] if candidates else None
+
+
 # ---------------------------------------------------------------------------
 # Cibles et normalisation
 # ---------------------------------------------------------------------------

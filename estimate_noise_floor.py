@@ -34,6 +34,7 @@ from acquisition_io import (
 )
 from noise_floor import (
     REFERENCE_PERCENTILE,
+    discover_noise_floor_checkpoint,
     load_noise_floor_model,
     predict_noise_floor,
 )
@@ -280,7 +281,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--checkpoint",
         type=Path,
-        default=Path("runs/noise_floor/best.pt"),
+        default=None,
+        help=(
+            "Checkpoint de l'estimateur ; par défaut runs/noise_floor_4500/"
+            "best.pt, puis le run noise_floor* le plus récent."
+        ),
     )
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument(
@@ -326,6 +331,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_arg_parser().parse_args(argv)
+    if args.checkpoint is None:
+        args.checkpoint = discover_noise_floor_checkpoint()
+    if args.checkpoint is None:
+        raise SystemExit(
+            "Aucun checkpoint d'estimateur trouvé ; utiliser --checkpoint."
+        )
     if not args.checkpoint.is_file():
         raise SystemExit(f"Checkpoint introuvable : {args.checkpoint}")
 
